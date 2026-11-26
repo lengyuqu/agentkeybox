@@ -10,6 +10,7 @@ import * as lockfile from "proper-lockfile";
 import { fileAudit } from "./audit";
 import { defaultPolicy, loadPolicy } from "./policy";
 import { AkbError, failure, Reply, Request } from "./protocol";
+import { loadUnlockHook } from "./unlock-hook";
 
 export function profileDirectory(profile: string) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(profile)) {
@@ -204,6 +205,7 @@ export async function serve(profile: string) {
   const backend = new Backend(services);
   backend.setPolicy(loadPolicy(dir, fallbackPolicy));
   backend.setAudit(fileAudit(dir));
+  backend.setUnlockHook(dir, loadUnlockHook(dir));
   let queue = Promise.resolve();
   let stopping = false;
   const enqueue = <T>(work: () => Promise<T>) => {
@@ -230,6 +232,7 @@ export async function serve(profile: string) {
         let stop = false;
         try {
           backend.setPolicy(loadPolicy(dir, fallbackPolicy));
+          backend.setUnlockHook(dir, loadUnlockHook(dir));
           if (stopping || req.method !== "POST" || req.url !== "/rpc") {
             throw new AkbError("INVALID_REQUEST", "Request not accepted.", 2);
           }
@@ -278,6 +281,7 @@ export async function serve(profile: string) {
   const timer = setInterval(() => {
     void enqueue(async () => {
       backend.setPolicy(loadPolicy(dir, fallbackPolicy));
+      backend.setUnlockHook(dir, loadUnlockHook(dir));
       await backend.expire();
     }).catch(() => {
       void shutdown();

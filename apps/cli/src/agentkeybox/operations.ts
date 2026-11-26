@@ -1,12 +1,19 @@
 import { AuditRecord, auditCommand, auditField, auditSelector, AuditSink } from "./audit";
+import { secretServiceAvailable } from "./linux-secret-service";
 import { runForegroundCommand } from "./one-shot";
 import { AkbError, SecretSpec, VAULT_ACCESS } from "./protocol";
 import { runWithSecrets, RunOptions, RunSinks } from "./run";
 import { requireActiveScreen, screenState } from "./screen";
 import { call, connect } from "./transport";
 
-/** Windows and macOS run each command in the foreground. Linux keeps a small local service. */
-export const foreground = process.platform === "win32" || process.platform === "darwin";
+/**
+ * Windows and macOS run each command in the foreground. Linux does too when a Secret Service
+ * holds the session key; a headless Linux host without one keeps the local session service.
+ */
+export const foreground =
+  process.platform === "win32" ||
+  process.platform === "darwin" ||
+  (process.platform === "linux" && secretServiceAvailable());
 
 /** Perform one vault operation and return its data. Failures are thrown as AkbError. */
 export type Perform = (operation: string, args?: Record<string, string>) => Promise<unknown>;

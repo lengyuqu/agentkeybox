@@ -295,6 +295,14 @@ const TOOLS: Tool[] = [
     },
   },
   {
+    name: "akb_passkey_discard",
+    description:
+      "Undo a passkey registration that the site rejected. Creating a passkey stores it before the site confirms, so a failed registration leaves one behind that the site does not know about. Call this after a failed registration to remove exactly the passkey that was just created; it never touches a passkey the login already had.",
+    write: true,
+    inputSchema: { type: "object", properties: {} },
+    call: (_input, deps) => deps.perform("discard"),
+  },
+  {
     name: "akb_create",
     description:
       "Create a login with a generated password, or an SSH key item with a generated Ed25519 key pair (type: ssh). You cannot choose the secret: it is stored without being shown, and you use it through akb_run. The reference must not be used by another item.",

@@ -17,6 +17,7 @@ import {
   touchSessionState,
 } from "./session-state";
 import { isSessionKey, storedSession } from "./session-store";
+import { loadUnlockHook } from "./unlock-hook";
 import { profileDirectory } from "./transport";
 
 async function windowsProfileDirectory(dir: string): Promise<string> {
@@ -48,7 +49,10 @@ export async function runForegroundCommand(profile: string, request: Request): P
   delete process.env.BW_SESSION;
   const initialScreen = await screenState();
   const operation = request.operation;
-  if (operation === "status" && initialScreen !== "unlocked") {
+  if (
+    operation === "status" &&
+    (initialScreen === "locked" || initialScreen === "unavailable")
+  ) {
     return {
       status: "locked",
       screen_state: initialScreen,
@@ -117,6 +121,7 @@ export async function runForegroundCommand(profile: string, request: Request): P
     await services.init({ connectToDesktop: false });
     const backend = new Backend(services, null, null);
     backend.setAudit(fileAudit(dir));
+    backend.setUnlockHook(dir, loadUnlockHook(dir));
     const result = await backend.dispatch(request);
 
     if (operation === "login" || operation === "unlock") {

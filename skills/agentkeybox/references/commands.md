@@ -81,6 +81,7 @@
 | --- | --- |
 | `passkey assert <ref>` | `--origin <url>` `--challenge <base64url>` |
 | `passkey create <ref>` | `--origin` `--challenge` `--user-id <base64url>` `--user-name <name>`，可选 `--display-name` `--rp-id <host>` `--rp-name <name>` |
+| `passkey discard` | —（注册失败后撤销刚创建的那一个 passkey） |
 
 - `--origin` 必须 https（本地开发允许 `http://localhost`），丢弃路径与参数。
 - `assert` 输出 `credential_id` / `client_data_json` / `authenticator_data` / `signature` / `user_handle`（base64url）、`rp_id`。只用第一个 passkey。
@@ -93,12 +94,15 @@
 | --- | --- |
 | `session policy show` | — |
 | `session policy set` | `--idle <duration>` `--max <duration>`，值如 `30m`、`12h` 或 `never` |
+| `session unlock-hook show` | — |
+| `session unlock-hook set <command>` | `--min-interval <duration>` `--disabled`（撞锁时执行的通知命令，不经过 shell） |
+| `session unlock-hook clear` | — |
 
 `--idle` 最后使用后空闲时间，`--max` 解锁总时长，先到者为准。立即对之后每条命令生效。到期后下一条命令 `VAULT_LOCKED`，`status.lock_reason = session_expired`。设上限前已解锁的会话视为过期，需重新解锁。策略存 `session-policy.json`，时间戳存 `session-state.json`，均不含密钥。Linux 另可用 `AKB_IDLE_MS` / `AKB_MAX_MS`。
 
 ## MCP
 
-`akb mcp [--read-only]` — stdio 服务。工具：`akb_status` / `akb_find` / `akb_show` / `akb_run` / `akb_passkey_assert` / `akb_passkey_create` / `akb_create` / `akb_rotate` / `akb_restore` / `akb_delete`。
+`akb mcp [--read-only]` — stdio 服务。工具：`akb_status` / `akb_find` / `akb_show` / `akb_run` / `akb_passkey_assert` / `akb_passkey_create` / `akb_passkey_discard` / `akb_create` / `akb_rotate` / `akb_restore` / `akb_delete`。
 
 - 无工具返回字段值；写入工具忽略传入的 `password` 等字段。
 - `akb_run` 是非 shell、无 stdin、`command` 与参数分开给；默认 120s 超时，最长 600s，超时退出码 124；每路输出最多 64 KiB。

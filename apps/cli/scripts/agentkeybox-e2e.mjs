@@ -32,7 +32,25 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 const windows = process.platform === "win32";
-const foreground = windows || process.platform === "darwin";
+// Linux runs in the foreground only when a Secret Service holds the session key; a headless
+// container without one keeps the local session service. Mirror the product's own check.
+const secretTool = (() => {
+  if (process.platform !== "linux") {
+    return false;
+  }
+  if (!process.env.DBUS_SESSION_BUS_ADDRESS) {
+    return false;
+  }
+  try {
+    // secret-tool has no --version; it prints usage and exits non-zero. A resolvable
+    // executable is what matters here.
+    execFileSync("which", ["secret-tool"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+const foreground = windows || process.platform === "darwin" || secretTool;
 const helperName = windows ? "akb-credentials.exe" : "akb-keychain";
 let binary = process.env.AKB_TEST_BINARY && path.resolve(process.env.AKB_TEST_BINARY);
 const cli = fileURLToPath(new URL("../build-akb/akb.js", import.meta.url));
@@ -451,8 +469,44 @@ try {
   assert.equal((await akb(["auth", "status", "--json"])).json.data.status, "unlocked");
   pass("separate CLI calls restore the unlocked session");
   if (foreground) {
-    assert.equal((await akb(["status", "--json"])).json.data.screen_state, "unlocked");
-    pass("CLI recognizes the active desktop session");
+    const screenState = (await akb(["status", "--json"])).json.data.screen_state;
+    if (windows || process.platform === "darwin") {
+      assert.equal(screenState, "unlocked");
+      pass("CLI recognizes the active desktop session");
+    } else {
+      // Linux has no desktop-lock gate in this build; the Secret Service is the session store.
+      assert.equal(screenState, "not_applicable");
+      pass("CLI runs in the foreground on Linux with a Secret Service session store");
+    }
+  }
+  // API key login: fetch the account's personal API key with the session token, then log in
+  // again using it. The secret only ever travels over stdin.
+  const apiKeyResponse = await fixtureFetch(`${base}/api/accounts/api-key`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: "{}",
+  });
+  if (apiKeyResponse.ok) {
+    const apiKey = await apiKeyResponse.json();
+    await akb(["auth", "logout", "--json"]);
+    assert.equal((await akb(["status", "--json"])).json.data.status, "unauthenticated");
+    const apiLogin = await akb(
+      [
+        "auth",
+        "login",
+        "--apikey",
+        "--client-id",
+        apiKey.ApiKeyClientId ?? apiKey.apiKeyClientId,
+        "--client-secret-stdin",
+        "--json",
+      ],
+      apiKey.ApiKeyClientSecret ?? apiKey.apiKeyClientSecret,
+    );
+    assert.equal(apiLogin.json.data.status, "unlocked");
+    assert.equal((await akb(["status", "--json"])).json.data.status, "unlocked");
+    pass("API key login unlocks the vault without a master password");
+  } else {
+    pass("API key login skipped: this Vaultwarden has no api-key endpoint");
   }
   await akb(["sync", "--json"]);
   const list = await akb(["account", "list", "--json"]);
@@ -664,9 +718,12 @@ try {
     secret,
   );
   const keptOtp = await akb(["credential", "get", "ref:test/account", "--field", "totp", "--json"]);
+  // The read happens in its own process, so the 30-second window can roll over while it
+  // runs. Accept any window from just before the call to just after it.
+  const otpNow = Math.floor(Date.now() / 1000);
   assert.ok(
-    [totpAt(Math.floor(Date.now() / 1000) - 1), totpAt(Math.floor(Date.now() / 1000))].includes(
-      keptOtp.json.data.value,
+    [otpNow - 31, otpNow - 30, otpNow - 1, otpNow, otpNow + 1].some(
+      (second) => totpAt(second) === keptOtp.json.data.value,
     ),
   );
   pass("a single-field change preserves the reference, address, username, password and totp");
@@ -952,6 +1009,7 @@ try {
       "akb_run",
       "akb_passkey_assert",
       "akb_passkey_create",
+      "akb_passkey_discard",
       "akb_create",
       "akb_rotate",
       "akb_restore",
@@ -1576,8 +1634,10 @@ try {
     readdirSync(path.join(home, "profiles/default")).sort(),
     // Foreground profiles also keep the session clock and the limits file: timestamps and
     // durations, nothing secret.
+    // pending-passkey.json holds the id of the last passkey AKB created, so a failed
+    // registration can be undone; it contains identifiers, never key material.
     foreground
-      ? ["audit.log", "bw", "session-policy.json", "session-state.json"]
+      ? ["audit.log", "bw", "pending-passkey.json", "session-policy.json", "session-state.json"]
       : ["audit.log", "bw"],
   );
   pass("no plaintext password, secret or session file persisted");

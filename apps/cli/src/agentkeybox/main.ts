@@ -10,6 +10,12 @@ import { loadPolicy, noSessionLimits, parseDuration, savePolicy } from "./policy
 import { AkbError, failure, parseSecretSpecs, Reply } from "./protocol";
 import { requireActiveScreen, screenState } from "./screen";
 import { call, connect, locations, profileDirectory, serve } from "./transport";
+import {
+  clearUnlockHook,
+  loadUnlockHook,
+  parseHookCommand,
+  saveUnlockHook,
+} from "./unlock-hook";
 
 const windows = process.platform === "win32";
 
@@ -81,15 +87,35 @@ const auth = program.command("auth").description("Login and local unlock session
 auth.command("status").action(() => send("status"));
 auth
   .command("login")
-  .requiredOption("--email <email>")
+  .option("--email <email>", "Account email; omit with --apikey")
   .option("--password-stdin", "Read password from stdin")
+  .option("--apikey", "Log in with a Bitwarden API key instead of a master password")
+  .option("--client-id <id>", "API key client_id, for example user.xxxxxxxx")
+  .option("--client-secret-stdin", "Read the API key client_secret from stdin")
   .option("--method <number>", "Bitwarden two-factor provider number")
   .option("--code <code>", "Two-factor code")
   .action(async (options) => {
-    const args: Record<string, string> = {
-      email: options.email,
-      password: await password(options.passwordStdin),
-    };
+    const args: Record<string, string> = {};
+    if (options.apikey) {
+      if (!options.clientId) {
+        throw new AkbError("INPUT_REQUIRED", "Provide --client-id with --apikey.", 2);
+      }
+      args.client_id = options.clientId;
+      args.client_secret = await password(options.clientSecretStdin);
+      if (!args.client_secret) {
+        throw new AkbError(
+          "INPUT_REQUIRED",
+          "Provide the API key secret with --client-secret-stdin.",
+          2,
+        );
+      }
+    } else {
+      if (!options.email) {
+        throw new AkbError("INPUT_REQUIRED", "Provide --email, or use --apikey.", 2);
+      }
+      args.email = options.email;
+      args.password = await password(options.passwordStdin);
+    }
     if (options.method) {
       args.method = options.method;
     }
@@ -204,6 +230,12 @@ passkeys
   .action((ref: string, options: { origin: string; challenge: string }) =>
     send("assert", { ref, origin: options.origin, challenge: options.challenge }),
   );
+passkeys
+  .command("discard")
+  .description(
+    "Remove the passkey a failed registration left behind. Use it when the site rejected the registration; it only removes the passkey AKB just created.",
+  )
+  .action(() => send("discard"));
 program
   .command("mcp")
   .description(
@@ -417,15 +449,52 @@ policy
       },
     });
   });
+const unlockHook = policy
+  .command("unlock-hook")
+  .description("Command to run when a command finds the vault locked");
+const hookDirectory = () => {
+  const profile = program.opts().profile;
+  return foreground ? profileDirectory(profile) : locations(profile).dir;
+};
+unlockHook.command("show").action(async () => {
+  print({ schema_version: 1, ok: true, data: loadUnlockHook(hookDirectory()) });
+});
+unlockHook
+  .command("set <command>")
+  .description("Program to run when an unlock is needed; never run through a shell")
+  .option("--min-interval <duration>", "Minimum time between runs, e.g. 60s or 5m")
+  .option("--disabled", "Keep the command but stop running it")
+  .action(async (command: string, options) => {
+    const dir = hookDirectory();
+    const value = loadUnlockHook(dir);
+    value.command = parseHookCommand(command);
+    value.enabled = !options.disabled;
+    if (options.minInterval) {
+      const ms = parseDuration(options.minInterval);
+      if (ms === null) {
+        throw new AkbError("INVALID_HOOK", "The interval cannot be never.", 2);
+      }
+      value.min_interval_s = Math.ceil(ms / 1000);
+    }
+    saveUnlockHook(dir, value);
+    print({ schema_version: 1, ok: true, data: value });
+  });
+unlockHook
+  .command("clear")
+  .description("Remove the unlock hook")
+  .action(async () => {
+    clearUnlockHook(hookDirectory());
+    print({ schema_version: 1, ok: true, data: { removed: true } });
+  });
 if (!windows) {
   const service = program
     .command("service")
     .description(
-      process.platform === "darwin"
+      foreground
         ? "Stop an older AKB background service"
-        : "Local session process",
+        : "Local session process (Linux without a Secret Service)",
     );
-  if (process.platform !== "darwin") {
+  if (!foreground) {
     service.command("start").action(() => send("status"));
     service.command("status").action(async () => {
       const socket = await connect(program.opts().profile, false);

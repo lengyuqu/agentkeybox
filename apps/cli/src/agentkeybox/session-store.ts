@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { secretServiceAvailable, secretServiceSession } from "./linux-secret-service";
 import { runNativeHelper } from "./native-helper";
 import { AkbError } from "./protocol";
 import { requireActiveScreen } from "./screen";
@@ -15,6 +16,24 @@ export async function storedSession(
   key?: string,
 ): Promise<string | undefined> {
   const account = createHash("sha256").update(dir).digest("hex");
+  if (process.platform === "linux") {
+    if (!secretServiceAvailable()) {
+      throw new AkbError(
+        "CREDENTIAL_STORE_UNAVAILABLE",
+        "This Linux session has no Secret Service; AKB uses its local session service instead.",
+        4,
+      );
+    }
+    const value = await secretServiceSession(account, operation, key);
+    if (operation === "read" && value !== undefined && !isSessionKey(value)) {
+      throw new AkbError(
+        "CREDENTIAL_STORE_UNAVAILABLE",
+        "AKB could not access its session in the Secret Service.",
+        4,
+      );
+    }
+    return value;
+  }
   const { status, stdout } = await runNativeHelper([operation, account], key);
   if (operation === "read" && status === 44) {
     return undefined;

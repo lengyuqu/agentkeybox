@@ -29,18 +29,20 @@ AgentKeybox（`akb`）是一个开源的**面向 AI agent 的密码管理 CLI**�
 
 ## 功能特性
 
-| 方面 | 内容 |
-| --- | --- |
-| **对 agent 安全的凭据** | `akb run` 把值注入子进程环境变量并对其输出打码；值不进入 agent 的上下文、对话和日志 |
-| **MCP 服务** | `akb mcp` 适配 Claude Code、Cursor 等 MCP 客户端——查找、新建、轮换和*使用*凭据，但没有任何工具返回凭据值 |
-| **密码管理核心** | 按文字或网址查找登录、读取元数据、生成/轮换密码、软删除并可恢复——全部基于你自己的 Vaultwarden 服务端 |
-| **TOTP / 二次验证** | 从保险库的 TOTP 种子生成一次性验证码；`#totp` 注入时自动等待有效窗口 |
-| **SSH 密钥** | 生成 Ed25519 密钥对或导入已有私钥；轮换密钥；多行私钥整体注入环境变量 |
-| **通行密钥（FIDO2/WebAuthn）** | `passkey assert` 登录、`passkey create` 注册——私钥始终留在保险库里 |
-| **会话与锁屏门控** | 会话恢复密钥存入 macOS Keychain / Windows 凭据管理器；桌面锁屏时拒绝读取；支持空闲和总时长上限 |
-| **审计日志** | JSON 行格式的 `audit.log` 记录哪个引用在何时被哪条命令使用——不含任何值 |
-| **运行时零依赖** | 预编译二进制运行时不需要 Node.js、npm 或 `bw` |
-| **附带 agent 技能** | 现成的 [agent skill](skills/agentkeybox/SKILL.md)，教会 agent "永不接触值"的规则 |
+| 方面                           | 内容                                                                                                                  |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| **对 agent 安全的凭据**        | `akb run` 把值注入子进程环境变量并对其输出打码；值不进入 agent 的上下文、对话和日志                                   |
+| **MCP 服务**                   | `akb mcp` 适配 Claude Code、Cursor 等 MCP 客户端——查找、新建、轮换和*使用*凭据，但没有任何工具返回凭据值              |
+| **密码管理核心**               | 按文字或网址查找登录、读取元数据、生成/轮换密码、软删除并可恢复——全部基于你自己的 Vaultwarden 服务端                  |
+| **TOTP / 二次验证**            | 从保险库的 TOTP 种子生成一次性验证码；`#totp` 注入时自动等待有效窗口                                                  |
+| **SSH 密钥**                   | 生成 Ed25519 密钥对或导入已有私钥；轮换密钥；多行私钥整体注入环境变量                                                 |
+| **通行密钥（FIDO2/WebAuthn）** | `passkey assert` 登录、`passkey create` 注册——私钥始终留在保险库里                                                    |
+| **会话与锁屏门控**             | 会话恢复密钥存入 macOS Keychain / Windows 凭据管理器 / Linux Secret Service；桌面锁屏时拒绝读取；支持空闲和总时长上限 |
+| **可配置解锁提示**             | `session unlock-hook` 在命令发现保险库锁着时执行你指定的命令（桌面通知、终端），不经过 shell，也拿不到凭据            |
+| **API Key 登录**               | `auth login --apikey` 用于无人值守主机；client_secret 只从标准输入读                                                  |
+| **审计日志**                   | JSON 行格式的 `audit.log` 记录哪个引用在何时被哪条命令使用——不含任何值                                                |
+| **运行时零依赖**               | 预编译二进制运行时不需要 Node.js、npm 或 `bw`                                                                         |
+| **附带 agent 技能**            | 现成的 [agent skill](skills/agentkeybox/SKILL.md)，教会 agent "永不接触值"的规则                                      |
 
 ## 快速开始
 
@@ -104,13 +106,13 @@ akb --profile home run \
 { "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["mcp"] } } }
 ```
 
-| 工具 | 作用 |
-| --- | --- |
-| `akb_status` | 保险库是否已解锁（绝不向模型索要主密码） |
-| `akb_find` / `akb_show` | 查找和描述登录条目——**只有元数据** |
-| `akb_run` | *使用*凭据的唯一途径：注入环境变量并运行命令，输出打码 |
-| `akb_passkey_assert` / `akb_passkey_create` | 对挑战签名、注册通行密钥；私钥不出保险库 |
-| `akb_create` / `akb_rotate` / `akb_delete` / `akb_restore` | 管理条目——新值只能由 AKB 生成或经标准输入传入，绝不作为工具参数出现 |
+| 工具                                                                | 作用                                                                |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `akb_status`                                                        | 保险库是否已解锁（绝不向模型索要主密码）                            |
+| `akb_find` / `akb_show`                                             | 查找和描述登录条目——**只有元数据**                                  |
+| `akb_run`                                                           | *使用*凭据的唯一途径：注入环境变量并运行命令，输出打码              |
+| `akb_passkey_assert` / `akb_passkey_create` / `akb_passkey_discard` | 对挑战签名、注册通行密钥、撤销网站拒绝的注册；私钥不出保险库        |
+| `akb_create` / `akb_rotate` / `akb_delete` / `akb_restore`          | 管理条目——新值只能由 AKB 生成或经标准输入传入，绝不作为工具参数出现 |
 
 设计上**没有任何工具能读取密码、TOTP 种子或任何字段值**。需要验证码？用 `akb_run` 的 `field: "totp"` 注入。`--read-only` 只提供只读/使用子集。
 
@@ -119,7 +121,8 @@ akb --profile home run \
 AgentKeybox 的设计目标：
 
 - 让凭据值不进入 agent 的上下文、对话记录和日志。agent 只引用 `ref:github/ci`，值只在子进程里存在。
-- 会话恢复密钥存入 macOS Keychain / Windows 凭据管理器；锁屏或会话断开时拒绝读取。
+- 会话恢复密钥存入 macOS Keychain / Windows 凭据管理器 / Linux Secret Service；锁屏或会话断开时拒绝读取。
+- 可选地，在命令发现保险库锁着时执行你配置的 `session unlock-hook`，提醒人来解锁——hook 不经过 shell，也拿不到凭据。
 - 记录不含值的审计日志（POSIX 下 0600）：谁在什么时候用了哪个引用。
 - 只做软删除：agent 可以把条目移进回收站，但永远无法永久销毁数据。
 
@@ -133,14 +136,14 @@ AgentKeybox 的设计目标：
 
 ## 对比
 
-| | AgentKeybox | `bw` CLI + shell 脚本 | `.env` 文件 / 命令行参数 | 云密钥管理（Vault、KMS） |
-| --- | --- | --- | --- | --- |
-| 为 AI agent 设计 | ✅ 引用、MCP、打码 | ❌ 值直接打印到 stdout | ❌ 值到处可见 | ⚠️ 需要 agent 侧自己接 |
-| 值不进入 agent 上下文 | ✅ 环境注入 + 无值 MCP 工具 | ❌ | ❌ | ⚠️ 取决于客户端 |
-| 自托管 / 开源 | ✅ Vaultwarden，GPL-3.0 | ✅ | 不适用 | ⚠️ 视产品而定 |
-| TOTP + SSH 密钥 + 通行密钥 | ✅ | ✅（TOTP/SSH） | ❌ | ❌ |
-| 不含值的审计日志 | ✅ | ❌ | ❌ | ⚠️ 视产品而定 |
-| 需要额外跑服务 | ❌ 不需要 | ❌ 不需要 | ❌ 不需要 | ✅ 需要 |
+|                            | AgentKeybox                 | `bw` CLI + shell 脚本  | `.env` 文件 / 命令行参数 | 云密钥管理（Vault、KMS） |
+| -------------------------- | --------------------------- | ---------------------- | ------------------------ | ------------------------ |
+| 为 AI agent 设计           | ✅ 引用、MCP、打码          | ❌ 值直接打印到 stdout | ❌ 值到处可见            | ⚠️ 需要 agent 侧自己接   |
+| 值不进入 agent 上下文      | ✅ 环境注入 + 无值 MCP 工具 | ❌                     | ❌                       | ⚠️ 取决于客户端          |
+| 自托管 / 开源              | ✅ Vaultwarden，GPL-3.0     | ✅                     | 不适用                   | ⚠️ 视产品而定            |
+| TOTP + SSH 密钥 + 通行密钥 | ✅                          | ✅（TOTP/SSH）         | ❌                       | ❌                       |
+| 不含值的审计日志           | ✅                          | ❌                     | ❌                       | ⚠️ 视产品而定            |
+| 需要额外跑服务             | ❌ 不需要                   | ❌ 不需要              | ❌ 不需要                | ✅ 需要                  |
 
 ## 常见问题
 
@@ -149,6 +152,9 @@ AgentKeybox 的设计目标：
 
 **支持 Vaultwarden / 自托管 Bitwarden 吗？**
 支持——它就是为自托管 Vaultwarden（要求 HTTPS）构建的，通过官方 GPL 客户端栈读写 Bitwarden 保险库格式。
+
+**能不用主密码登录吗（无人值守 / CI）？**
+可以，用 Bitwarden 个人 API Key：`akb auth login --apikey --client-id user.xxx --client-secret-stdin`，secret 只从标准输入读。组织 API Key 和 SSO（需要本地浏览器）不支持。
 
 **和官方 Bitwarden CLI（`bw`）有什么区别？**
 `bw` 是解密后把值打印给终端前的人。AgentKeybox 面向 agent 场景：默认只返回元数据，值只通过环境变量注入暴露，内置无法返回凭据值的 MCP 服务，并增加了锁屏门控和不含值的审计日志。

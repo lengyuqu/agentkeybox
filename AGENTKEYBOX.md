@@ -43,7 +43,7 @@
 - **写入冲突后的重试没有在真实服务端走通过。** AKB 写入前刚同步，实际很难碰上冲突；识别方式有单元测试，服务端拒绝旧副本写入的文本已核对。
 - 要求用户验证的网站：AKB 不声称做过用户验证，这类网站会拒绝。
 - 二次验证账户、组织共享条目、只读集合、Argon2 账户：没有联调。
-- 通行密钥的创建是先存后注册，不是原子的（见“通行密钥”）。
+- 通行密钥的创建仍是先存后注册，不是原子的；但 AKB 现在记录刚创建的凭据，注册失败后可以用 `passkey discard`（或 MCP 的 `akb_passkey_discard`）精确撤销它（见“通行密钥”）。
 - `run` 的打码是兜底，不是沙箱（见“用 `run` 注入凭据”）。
 - 签名和公证：Windows 和 macOS 的可执行文件都没有做发布级签名。
 
@@ -212,7 +212,8 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 - 通行密钥保存在**已有的登录**里，所以先用 `item create` 建一个。上游的认证器生成 P-256 密钥并随登录一起保存到服务端，AKB 只返回公开的内容：`credential_id`、`client_data_json`、`attestation_object`、`authenticator_data`、`public_key`（SPKI，base64url）、`public_key_algorithm`（-7）。证明格式是 `none`。
 - **不会覆盖已有的通行密钥。** 登录已经有通行密钥时返回 `PASSKEY_EXISTS`：覆盖会让它的主人在网站那边没完成注册时被锁在外面。只读条目、要求重新输入主密码的条目返回 `PERMISSION_DENIED`，不是登录类型的条目返回 `UNSUPPORTED_FIELD`。站点 id 与来源不匹配返回 `INVALID_ORIGIN`。
 - 同样不声称做过用户验证，并总是创建可发现的（驻留）通行密钥。
-- **先存后注册，不是原子的。** 密钥在返回结果之前就已保存；如果之后网站那一步失败，保险库里留下的是一个网站不认识的通行密钥。它不会覆盖任何东西，但会占着这个登录，需要在官方客户端里删掉它才能重新创建。
+- **先存后注册，不是原子的；但失败可以撤销。** 密钥在返回结果之前就已保存；如果之后网站那一步失败，保险库里留下的是一个网站不认识的通行密钥。AKB 会把这个凭据的 id 记进 profile 目录的 `pending-passkey.json`（只记 `cipher_id`、`credential_id` 和时间，不含私钥），注册失败后运行 `akb passkey discard` 或 MCP 的 `akb_passkey_discard` 就能只删掉这一个：它先比对登录当前的通行密钥是否仍是那个凭据，不一致就返回 `PASSKEY_CHANGED` 并且什么都不删。没有待撤销的记录时返回 `NO_PENDING_PASSKEY`。
+- 注册成功后这个文件会留着，直到下一次注册覆盖它或手动 `passkey discard`；它只有标识符，没有密钥材料，留着是为了让"网站那一步失败了"这种跨进程的失败也能事后撤销。
 - MCP 里对应 `akb_passkey_create`，属于写入类工具，只读模式下不提供。审计日志记录为 `register`。
 
 ## MCP 服务
@@ -225,18 +226,19 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 { "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["mcp"] } } }
 ```
 
-| 工具                 | 作用                                                                           |
-| -------------------- | ------------------------------------------------------------------------------ |
-| `akb_status`         | 保险库是否已解锁。锁着时让用户自己在终端里 `akb auth unlock`，绝不索要主密码   |
-| `akb_find`           | 按网址或文字查找登录，只返回元数据                                             |
-| `akb_show`           | 描述一个登录的字段和域名，不含值                                               |
-| `akb_run`            | 用指定登录的值设置环境变量并运行命令，输出里的值被打码。这是使用凭据的唯一途径 |
-| `akb_passkey_assert` | 用登录里的通行密钥对网站的挑战签名，返回签好的响应，私钥不出保险库             |
-| `akb_passkey_create` | 为网站在已有登录里新建通行密钥，只返回公开内容；已有通行密钥时不覆盖           |
-| `akb_create`         | 新建登录（密码只能由 AKB 生成）或 SSH 密钥条目（`type: ssh`，生成 Ed25519）    |
-| `akb_rotate`         | 把密码或 SSH 密钥对（`field: private_key`）换成新生成的                        |
-| `akb_restore`        | 把回收站里的登录恢复回来                                                       |
-| `akb_delete`         | 移到回收站                                                                     |
+| 工具                  | 作用                                                                           |
+| --------------------- | ------------------------------------------------------------------------------ |
+| `akb_status`          | 保险库是否已解锁。锁着时让用户自己在终端里 `akb auth unlock`，绝不索要主密码   |
+| `akb_find`            | 按网址或文字查找登录，只返回元数据                                             |
+| `akb_show`            | 描述一个登录的字段和域名，不含值                                               |
+| `akb_run`             | 用指定登录的值设置环境变量并运行命令，输出里的值被打码。这是使用凭据的唯一途径 |
+| `akb_passkey_assert`  | 用登录里的通行密钥对网站的挑战签名，返回签好的响应，私钥不出保险库             |
+| `akb_passkey_create`  | 为网站在已有登录里新建通行密钥，只返回公开内容；已有通行密钥时不覆盖           |
+| `akb_create`          | 新建登录（密码只能由 AKB 生成）或 SSH 密钥条目（`type: ssh`，生成 Ed25519）    |
+| `akb_rotate`          | 把密码或 SSH 密钥对（`field: private_key`）换成新生成的                        |
+| `akb_passkey_discard` | 撤销注册失败留下的通行密钥，只删刚创建的那一个                                 |
+| `akb_restore`         | 把回收站里的登录恢复回来                                                       |
+| `akb_delete`          | 移到回收站                                                                     |
 
 - 不提供读取密码、TOTP 或任何字段值的工具。需要验证码时，用 `akb_run` 的 `field: "totp"` 把它注入命令。
 - 写入工具不接受值：调用参数本身就在对话里，把密码放进去等于泄露。传入的 `password` 之类的多余字段会被忽略，不会存储。需要写入指定值时，用命令行的标准输入方式。
@@ -249,7 +251,7 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 
 ## 会话与数据边界
 
-- macOS 和 Windows 上每次调用都在当前进程装配 Bitwarden CLI 服务，同步和读取结束后退出。Linux 仍使用原有后台服务。
+- macOS 和 Windows 上每次调用都在当前进程装配 Bitwarden CLI 服务，同步和读取结束后退出。Linux 在有 Secret Service（`secret-tool` 可用且有 D-Bus 会话）时同样走前台单发，会话恢复密钥交给 Secret Service（gnome-keyring、KWallet 等）；没有 Secret Service 的 headless 主机（服务器、容器）回退到原有后台服务，`service` 命令只在回退模式下出现。
 - 服务器必须使用 HTTPS，包括本地测试。私有 CA 可通过 Node 的 `NODE_EXTRA_CA_CERTS` 指向受信任证书。
 - 默认数据目录为 `~/.agentkeybox/profiles/<profile>/bw`，可用 `AKB_HOME` 隔离。每个 profile 的操作串行，避免并发进程覆盖同一个本地数据库。
 - 首次登录或执行 `auth unlock` 后，macOS 把 Bitwarden 会话恢复密钥交给 Keychain，Windows 交给当前用户的 Credential Manager。后续命令可恢复会话。主密码和会话恢复密钥不写入 profile。上游仍维护登录令牌和加密保险库。
@@ -266,6 +268,53 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 
 - 上述计时放在 profile 目录的 `session-state.json`（只有两个时间戳，没有密钥），上限放在 `session-policy.json`。设上限之前就已解锁的会话没有起始时间，会被当作已到期，需要再解锁一次；这样比猜一个起始时间安全。同一系统用户能改写这两个文件，所以它是节制 agent 使用的时间窗，不是对抗本机攻击者的措施。
 - 每次保险库读取都先在线同步；同步失败时不返回缓存凭据。状态查询不强制同步。
+
+### Linux 会话存储
+
+macOS 用 Keychain，Windows 用凭据管理器，Linux 用 Secret Service。AKB 通过 `secret-tool`（libsecret 的命令行工具）访问它，因此 Linux 上需要：
+
+- 一个正在运行的 D-Bus 会话（`DBUS_SESSION_BUS_ADDRESS` 已设置，桌面会话通常自动满足）；
+- `secret-tool` 在 `PATH` 里（Debian/Ubuntu 装 `libsecret-tools`，Fedora 装 `libsecret`）；
+- 一个已解锁的钥匙环（gnome-keyring、KWallet、KeePassXC 等都提供 Secret Service）。
+
+三者都满足时，Linux 和 macOS/Windows 一样走前台单发，会话恢复密钥存在钥匙环里。缺任意一个（典型是服务器、容器、SSH 无桌面会话）就回退到本地后台服务模式，此时 `service start/stop/status` 命令可用，会话密钥只在内存里，进程重启后需要重新解锁。
+
+### 解锁提示
+
+agent 撞到 `VAULT_LOCKED` 时，它自己没法解锁：主密码只有人知道。想让桌面响一声、弹个通知或打开终端，配置一条命令即可，AKB 会在**命令发现保险库锁着**时执行它。命令由 profile 的所有者配置，agent 改不了，也不接收任何参数和凭据。
+
+```bash
+# 例如：桌面通知（Linux）
+./akb --profile home session unlock-hook set 'notify-send -u critical "AgentKeybox" "Unlock needed"'
+# macOS
+./akb --profile home session unlock-hook set 'osascript -e \'display notification "Unlock needed" with title "AgentKeybox"\''
+
+./akb --profile home session unlock-hook show
+./akb --profile home session unlock-hook set '...' --min-interval 5m   # 两次执行的最小间隔，默认 60s
+./akb --profile home session unlock-hook set '...' --disabled          # 保留命令但先停用
+./akb --profile home session unlock-hook clear
+```
+
+- 命令**不经过 shell**：命令行按引号规则拆成参数后直接执行，`&&`、`|`、`$VAR` 都不生效。需要 shell 时自己写 `sh -c '...'`。
+- 执行是尽力而为：失败、超时（10 秒）都不影响原始错误，也不把输出放进 agent 的上下文。子进程环境为空，拿不到 `BW_SESSION` 之类的东西。
+- `--min-interval` 节流，避免轮询的 agent 反复弹窗；时间戳存在 profile 目录的 `.unlock-hook-last-run`。
+- 配置存在 profile 目录的 `unlock-hook.json`，权限 0600。它记录的是"要不要提醒人"，不含凭据。
+
+### API Key 登录
+
+自托管 Vaultwarden 和 Bitwarden 都支持用个人 API Key 登录（`client_id` + `client_secret`），适合无人值守或不想在自动化里用主密码的场景。AKB 复用上游的 API Key 登录策略：
+
+```bash
+# client_secret 只从标准输入读，不经过命令行参数
+printf '%s' "$CLIENT_SECRET" | ./akb --profile home auth login \
+  --apikey --client-id user.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx --client-secret-stdin
+```
+
+- `client_id` 不是秘密（官方 CLI 也允许放在命令行），`client_secret` 和主密码一样只走标准输入。
+- API Key 登录不接受二次验证码；账户要求 2FA 时需要在服务端或官方客户端处理。
+- 上游只支持**个人** API Key（`client_id` 以 `user.` 开头）；组织 API Key 会返回 `LOGIN_FAILED`。
+- SSO 登录没有接入：它依赖本地浏览器打开授权页、并在 `localhost:8065-8070` 上等回调，agent 场景用不了，需要人交互。上游代码在 GPL 部分，理论上可以接，但不在这次范围内。
+- 登录成功后仍需要 `auth unlock` 吗？不需要：API Key 登录本身会解密保险库，成功后会话直接可用（和主密码登录一致），后续命令仍受锁屏门控和会话上限约束。
 - 读取错误不透传上游 payload；`audit.log` 只记录引用，不含凭据（见“审计日志”）；API Key/SSO、生物识别、用通行密钥登录保险库本身、彻底清除条目和完整 profile 管理尚未实现。
 
 ## 验证
@@ -301,6 +350,8 @@ node apps/cli/scripts/agentkeybox-e2e.mjs
 2026-11-24 SSH 密钥写入支持：`item create --type ssh` 与 `item set --field private_key` 新增 SSH 密钥条目（上游 `CipherType.SshKey`）的写入。生成用上游 SDK 的 `generate_ssh_key`（Ed25519），导入用 `import_ssh_key`（未加密的 OpenSSH 或 PKCS8 私钥，ed25519 或 RSA），公钥和 SHA256 指纹由 SDK 派生。私钥与密码同规则：只走标准输入或由 AKB 生成，不回显；MCP 的 `akb_create`（`type: ssh`）和 `akb_rotate`（`field: private_key`）只支持生成，导入不开放给 MCP，因为那会让值经过 agent 的上下文。单元测试由 167 项增至 176 项全部通过，类型检查无错误；源码构建与独立版各 33 项端到端检查通过、退出码 0，新增的 3 项覆盖生成与导入不打印私钥、轮换与类型拒绝、`run` 注入多行私钥并整体打码，审计日志的“不含值”检查也加入了私钥。SDK 的 wasm SSH API 在 pkg 独立版里可用，无需打包改动。Linux 与 macOS 的端到端记录早于这 3 项检查，未重跑。
 
 本轮环境说明：验证机是内置 Administrator 账户且 UAC 关闭（`EnableLUA=0`），不存在当前用户的普通权限令牌，普通权限环境的验收仍待在有标准用户或开启 UAC 的机器上做。系统 `Temp` 的 ACL 被其他沙箱工具加入了额外的组（Modify 权限），AKB 的 `UNSAFE_DIRECTORY` 检查正确地拒绝了它；测试改用当前用户所有、DACL 干净的私有目录作为 `TEMP`。OpenSSL 用最小配置文件绕开本机配置里的 `keyid:nonss` 笔误。这两项都只影响测试环境，不改变产品检查。锁屏步骤本轮重试失败：验证机通过 RDP 接入，Win+L 锁定的是本地客户端而不是远程会话，脚本在 180 秒内没有观察到锁屏状态；这是测试环境限制，不是产品缺陷，锁屏门控沿用 2026-11-22 的实测记录。在 RDP 中重跑需要用 Ctrl+Alt+End → 锁定，或 `tsdiscon` 断开后重连。
+
+2026-11-26 Linux Secret Service 支持：Linux 在检测到 Secret Service（`secret-tool` 可用且有 D-Bus 会话）时改为前台单发，会话恢复密钥交给 Secret Service；没有 Secret Service 的 headless 主机回退到原有后台服务。同时修复一个 Linux 暴露出来的缺陷：`status` 的前台早退分支把 `not_applicable`（Linux 无桌面锁屏概念）当成锁屏，导致登录失败后状态错误地报 `locked` 而不是 `unauthenticated`；现在只有 `locked` 和 `unavailable` 会阻断。验证方式：Docker 里的 `node:24` + `dbus-launch` + `gnome-keyring-daemon` + `libsecret-tools`，跑真实 Vaultwarden 端到端。Linux 前台模式端到端：34 项全部通过，退出码 0（2026-11-26，Docker `node:24` + `dbus-launch` + `gnome-keyring-daemon` + `libsecret-tools`，真实 Vaultwarden）。这一轮同时修了三处只在 Linux 前台模式下才暴露的问题：`secret-tool` 没有 `--version`（用它探测会把前台误判成 headless）、TOTP 断言只看调用前后的秒数、跨 30 秒窗口时会误报（改成容忍窗口翻转），以及 e2e 里 `screen_state` 期望值写死为 `unlocked`（Linux 无桌面锁屏概念，应为 `not_applicable`）。
 
 在 Linux 上运行端到端时，如果脚本本身在容器里（没有现成的 Linux 主机时，这是在 Windows 上借 Docker Desktop 的办法），有两处和直接运行不同，都是实际踩过的：
 

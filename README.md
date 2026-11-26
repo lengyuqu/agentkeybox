@@ -29,18 +29,20 @@ AgentKeybox (`akb`) is an open-source **password manager CLI built for AI agents
 
 ## Features
 
-| Area | What you get |
-| --- | --- |
-| **Agent-safe secrets** | `akb run` injects values into child-process env vars and redacts them from stdout/stderr; values never enter the agent's context, conversation, or logs |
-| **MCP server** | `akb mcp` for Claude Code, Cursor, and other MCP clients — find, create, rotate, and *use* credentials, with no tool that returns a secret value |
-| **Password manager core** | Search logins by text or URL, read metadata, generate/rotate passwords, soft-delete with restore — all against your own Vaultwarden server |
-| **TOTP / 2FA** | Generate one-time codes from vault TOTP seeds; inject with `#totp`, including expiry-aware timing |
-| **SSH keys** | Generate Ed25519 key pairs or import existing private keys; rotate keys; inject multi-line private keys as env vars |
-| **Passkeys (FIDO2/WebAuthn)** | `passkey assert` to sign in and `passkey create` to register — the private key never leaves the vault |
-| **Session & lock-screen gating** | macOS Keychain / Windows Credential Manager session storage; refuses to read while the desktop is locked; idle and max-age session limits |
-| **Audit log** | JSON-lines `audit.log` records which reference was used by which command, when — never the values |
-| **Zero runtime deps** | Prebuilt binaries need no Node.js, npm, or `bw` at runtime |
-| **Agent skill included** | A ready-made [Claude-style agent skill](skills/agentkeybox/SKILL.md) teaching agents the "never touch the value" rules |
+| Area                             | What you get                                                                                                                                                       |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Agent-safe secrets**           | `akb run` injects values into child-process env vars and redacts them from stdout/stderr; values never enter the agent's context, conversation, or logs            |
+| **MCP server**                   | `akb mcp` for Claude Code, Cursor, and other MCP clients — find, create, rotate, and _use_ credentials, with no tool that returns a secret value                   |
+| **Password manager core**        | Search logins by text or URL, read metadata, generate/rotate passwords, soft-delete with restore — all against your own Vaultwarden server                         |
+| **TOTP / 2FA**                   | Generate one-time codes from vault TOTP seeds; inject with `#totp`, including expiry-aware timing                                                                  |
+| **SSH keys**                     | Generate Ed25519 key pairs or import existing private keys; rotate keys; inject multi-line private keys as env vars                                                |
+| **Passkeys (FIDO2/WebAuthn)**    | `passkey assert` to sign in and `passkey create` to register — the private key never leaves the vault                                                              |
+| **Session & lock-screen gating** | macOS Keychain / Windows Credential Manager / Linux Secret Service session storage; refuses to read while the desktop is locked; idle and max-age session limits   |
+| **Configurable unlock prompt**   | `session unlock-hook` runs a command you choose (desktop notification, terminal) when a command finds the vault locked — never through a shell, never with secrets |
+| **API key login**                | `auth login --apikey` for unattended hosts; the client secret only ever comes in over stdin                                                                        |
+| **Audit log**                    | JSON-lines `audit.log` records which reference was used by which command, when — never the values                                                                  |
+| **Zero runtime deps**            | Prebuilt binaries need no Node.js, npm, or `bw` at runtime                                                                                                         |
+| **Agent skill included**         | A ready-made [Claude-style agent skill](skills/agentkeybox/SKILL.md) teaching agents the "never touch the value" rules                                             |
 
 ## Quick start
 
@@ -104,13 +106,13 @@ Register one MCP server and every agent framework can use your vault — with ha
 { "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["mcp"] } } }
 ```
 
-| Tool | What it does |
-| --- | --- |
-| `akb_status` | Whether the vault is unlocked (it never asks the model for your master password) |
-| `akb_find` / `akb_show` | Find and describe logins — **metadata only** |
-| `akb_run` | The only way to *use* a credential: inject into env vars and run a command, output redacted |
-| `akb_passkey_assert` / `akb_passkey_create` | Sign challenges and register passkeys; the private key stays in the vault |
-| `akb_create` / `akb_rotate` / `akb_delete` / `akb_restore` | Manage items — new values are generated by AKB or typed via stdin, never sent as tool arguments |
+| Tool                                                                | What it does                                                                                                      |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `akb_status`                                                        | Whether the vault is unlocked (it never asks the model for your master password)                                  |
+| `akb_find` / `akb_show`                                             | Find and describe logins — **metadata only**                                                                      |
+| `akb_run`                                                           | The only way to _use_ a credential: inject into env vars and run a command, output redacted                       |
+| `akb_passkey_assert` / `akb_passkey_create` / `akb_passkey_discard` | Sign challenges, register passkeys, and undo a registration the site rejected; the private key stays in the vault |
+| `akb_create` / `akb_rotate` / `akb_delete` / `akb_restore`          | Manage items — new values are generated by AKB or typed via stdin, never sent as tool arguments                   |
 
 There is deliberately **no tool that reads a password, TOTP seed, or any field value**. Need a code? Inject it with `akb_run`. A `--read-only` flag offers only the read/use subset.
 
@@ -119,7 +121,8 @@ There is deliberately **no tool that reads a password, TOTP seed, or any field v
 What AgentKeybox is designed to do:
 
 - Keep credential values out of the agent's context, conversation records, and logs. The agent references `ref:github/ci`; only the child process ever holds the value.
-- Store the session-recovery key in the macOS Keychain / Windows Credential Manager, and refuse reads while the screen is locked or the session is disconnected.
+- Store the session-recovery key in the macOS Keychain, Windows Credential Manager, or Linux Secret Service, and refuse reads while the screen is locked or the session is disconnected.
+- Optionally run a command you configure (`session unlock-hook`) when a command finds the vault locked, so a human is told an unlock is needed — the hook never goes through a shell and never receives secrets.
 - Record a value-free audit trail (`audit.log`, 0600 on POSIX) of who used which reference and when.
 - Soft-delete only: agents can trash items but never permanently destroy them.
 
@@ -133,14 +136,14 @@ The full security boundary, platform notes (macOS/Windows/Linux), and the comple
 
 ## How AgentKeybox compares
 
-| | AgentKeybox | `bw` CLI + shell glue | `.env` files / argv | Cloud secret managers (Vault, KMS) |
-| --- | --- | --- | --- | --- |
-| Designed for AI agents | ✅ references, MCP, redaction | ❌ prints values to stdout | ❌ values visible everywhere | ⚠️ needs agent-side plumbing |
-| Secret never enters agent context | ✅ env injection + no-value MCP tools | ❌ | ❌ | ⚠️ depends on client |
-| Self-hosted / open source | ✅ Vaultwarden, GPL-3.0 | ✅ | n/a | ⚠️ varies |
-| TOTP + SSH keys + passkeys | ✅ | ✅ (TOTP/SSH) | ❌ | ❌ |
-| Value-free audit log | ✅ | ❌ | ❌ | ⚠️ varies |
-| Extra server to run | ❌ none | ❌ none | ❌ none | ✅ required |
+|                                   | AgentKeybox                           | `bw` CLI + shell glue      | `.env` files / argv          | Cloud secret managers (Vault, KMS) |
+| --------------------------------- | ------------------------------------- | -------------------------- | ---------------------------- | ---------------------------------- |
+| Designed for AI agents            | ✅ references, MCP, redaction         | ❌ prints values to stdout | ❌ values visible everywhere | ⚠️ needs agent-side plumbing       |
+| Secret never enters agent context | ✅ env injection + no-value MCP tools | ❌                         | ❌                           | ⚠️ depends on client               |
+| Self-hosted / open source         | ✅ Vaultwarden, GPL-3.0               | ✅                         | n/a                          | ⚠️ varies                          |
+| TOTP + SSH keys + passkeys        | ✅                                    | ✅ (TOTP/SSH)              | ❌                           | ❌                                 |
+| Value-free audit log              | ✅                                    | ❌                         | ❌                           | ⚠️ varies                          |
+| Extra server to run               | ❌ none                               | ❌ none                    | ❌ none                      | ✅ required                        |
 
 ## FAQ
 
@@ -149,6 +152,9 @@ Store it in your Vaultwarden vault, give the agent the reference (`ref:github/ci
 
 **Does AgentKeybox work with Vaultwarden / self-hosted Bitwarden?**
 Yes — it is built for self-hosted Vaultwarden servers (HTTPS required). It speaks the Bitwarden vault format via the official GPL client stack.
+
+**Can it log in without a master password (unattended / CI)?**
+Yes, with a Bitwarden personal API key: `akb auth login --apikey --client-id user.xxx --client-secret-stdin`. The secret is read from stdin only. Organization API keys and SSO (which needs a local browser) are not supported.
 
 **How is this different from the official Bitwarden CLI (`bw`)?**
 `bw` decrypts and prints values for a human at a terminal. AgentKeybox is built for the agent case: it returns metadata by default, exposes values only through env-var injection, ships an MCP server that cannot return secret values, and adds lock-screen gating plus a value-free audit log.

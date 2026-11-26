@@ -140,7 +140,14 @@ export function selectItem(items: Item[], ref: string, trashed = false): Item {
 /** Operations that read vault contents. They need a fresh sync and an active desktop. */
 export const VAULT_READS: readonly string[] = ["sync", "list", "show", "get", "resolve", "assert"];
 /** Operations that change vault contents. They also need a fresh sync and an active desktop. */
-export const VAULT_WRITES: readonly string[] = ["create", "set", "delete", "restore", "register"];
+export const VAULT_WRITES: readonly string[] = [
+  "create",
+  "set",
+  "delete",
+  "restore",
+  "register",
+  "discard",
+];
 export const VAULT_ACCESS: readonly string[] = [...VAULT_READS, ...VAULT_WRITES];
 
 export interface SecretSpec {

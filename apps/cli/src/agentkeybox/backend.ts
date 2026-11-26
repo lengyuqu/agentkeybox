@@ -1,5 +1,7 @@
 import { filter, firstValueFrom, timeout } from "rxjs";
 
+import { spawn } from "node:child_process";
+
 import { AuthenticationStatus } from "@bitwarden/common/auth/enums/authentication-status";
 import { Fido2AlgorithmIdentifier } from "@bitwarden/common/platform/abstractions/fido2/fido2-authenticator.service.abstraction";
 import { parseCredentialId } from "@bitwarden/common/platform/services/fido2/credential-id-utils";
@@ -30,6 +32,12 @@ import {
   registrationReply,
 } from "./passkey";
 import { deadline, defaultPolicy, SessionPolicy } from "./policy";
+import {
+  clearPendingPasskey,
+  loadPendingPasskey,
+  savePendingPasskey,
+} from "./pending-passkey";
+import { claimUnlockHook, UnlockHook } from "./unlock-hook";
 import {
   AkbError,
   credentialValue,
@@ -74,6 +82,7 @@ const AUDITED: readonly string[] = [
   "restore",
   "assert",
   "register",
+  "discard",
 ];
 
 /** One instance per process/profile: upstream secure storage uses process.env.BW_SESSION. */
@@ -81,6 +90,9 @@ export class Backend {
   private unlockedAt = 0;
   private accessedAt = 0;
   private audit: AuditSink = noAudit;
+  /** Runs when a command finds the vault locked; configured by the profile owner. */
+  private unlockHook: UnlockHook | undefined;
+  private profileDir = "";
 
   constructor(
     private readonly services: ServiceContainer,
@@ -401,7 +413,53 @@ export class Backend {
         ? error
         : new AkbError("PASSKEY_FAILED", "The passkey could not be created.", 8);
     }
-    return registrationReply(made, json, rpId);
+    // The site has not confirmed yet. Remember which credential this was, so a failed
+    // registration can be undone without touching anything else on the login.
+    const created = registrationReply(made, json, rpId);
+    savePendingPasskey(this.profileDir, {
+      cipher_id: view.id,
+      credential_id: created.credential_id,
+      created_at: new Date().toISOString(),
+    });
+    return created;
+  }
+
+  /**
+   * Undo a passkey whose site-side registration failed. The upstream authenticator stores a
+   * passkey while making it, so the failure leaves one behind that the site will never
+   * recognise. This removes exactly that credential, and refuses when the login's current
+   * passkey is not the one AKB created.
+   */
+  private async discardPasskey(userId: UserId): Promise<unknown> {
+    const pending = loadPendingPasskey(this.profileDir);
+    if (!pending) {
+      throw new AkbError("NO_PENDING_PASSKEY", "There is no passkey registration to discard.", 5);
+    }
+    const items = await this.loadItems(userId);
+    const view = items.find((item) => item.id === pending.cipher_id);
+    if (!view || view.type !== CipherType.Login || !view.login) {
+      clearPendingPasskey(this.profileDir);
+      throw new AkbError("NOT_FOUND", "The login that held the pending passkey is gone.", 5);
+    }
+    assertEditable(view);
+    const credentials = view.login.fido2Credentials ?? [];
+    if (credentials[0]?.credentialId !== pending.credential_id) {
+      // Someone replaced the passkey in between: leave their credential alone.
+      clearPendingPasskey(this.profileDir);
+      throw new AkbError(
+        "PASSKEY_CHANGED",
+        "The login no longer holds the pending passkey; nothing was removed.",
+        6,
+      );
+    }
+    view.login.fido2Credentials = [];
+    try {
+      await this.services.cipherService.updateWithServer(view, userId);
+    } catch (error) {
+      throw writeFailure(error);
+    }
+    clearPendingPasskey(this.profileDir);
+    return { discarded: true, id: view.id };
   }
 
   /**
@@ -543,7 +601,13 @@ export class Backend {
         if (!environment.getUrls().base) {
           throw new AkbError("NOT_CONFIGURED", "Run akb config server <url> first.", 2);
         }
-        if (!a.email || !a.password) {
+        if (!a.email && !a.client_id) {
+          throw new AkbError("INPUT_REQUIRED", "Email and password are required.", 2);
+        }
+        if (a.client_id && !a.client_secret) {
+          throw new AkbError("INPUT_REQUIRED", "The API key secret is required.", 2);
+        }
+        if (!a.client_id && !a.password) {
           throw new AkbError("INPUT_REQUIRED", "Email and password are required.", 2);
         }
         requireActiveScreen(await this.readScreen());
@@ -566,10 +630,26 @@ export class Backend {
           s.userDecryptionOptionsService,
           s.encryptedMigrator,
         );
-        const result = await command.run(a.email, a.password, {
-          method: a.method,
-          code: a.code,
-        });
+        // The upstream login command reads API key credentials from the environment when it
+        // cannot prompt. They are set for this call only and removed again below.
+        const apiKey = Boolean(a.client_id);
+        if (apiKey) {
+          process.env.BW_CLIENTID = a.client_id;
+          process.env.BW_CLIENTSECRET = a.client_secret;
+        }
+        let result: { success: boolean };
+        try {
+          result = await command.run(apiKey ? null : a.email, apiKey ? null : a.password, {
+            method: a.method,
+            code: a.code,
+            ...(apiKey ? { apikey: true } : {}),
+          });
+        } finally {
+          if (apiKey) {
+            delete process.env.BW_CLIENTID;
+            delete process.env.BW_CLIENTSECRET;
+          }
+        }
         // Login responses contain the session key. Never forward them or upstream errors.
         if (!result.success) {
           if (await firstValueFrom(s.accountService.activeAccount$)) {
@@ -669,6 +749,37 @@ export class Backend {
     this.audit = sink;
   }
 
+  setUnlockHook(dir: string, hook: UnlockHook | undefined) {
+    this.profileDir = dir;
+    this.unlockHook = hook;
+  }
+
+  /**
+   * Tell the person that an unlock is needed, using the command they configured. The hook is
+   * best effort: a broken notification must never replace the real error, and it gets no
+   * arguments, no secrets and no output back into the agent's context.
+   */
+  private notifyLocked() {
+    const hook = this.unlockHook;
+    if (!hook || !claimUnlockHook(this.profileDir, hook)) {
+      return;
+    }
+    try {
+      const child = spawn(hook.command[0], hook.command.slice(1), {
+        stdio: "ignore",
+        windowsHide: true,
+        detached: true,
+        // The command is a notification, not a task: it must not hold the CLI open.
+        env: {},
+      });
+      child.on("error", () => {});
+      child.unref();
+      setTimeout(() => child.kill(), 10_000).unref();
+    } catch {
+      // Nothing to report: the command is a courtesy, not part of the operation.
+    }
+  }
+
   /** Returns false when the record could not be written. */
   private record(entry: AuditRecord): boolean {
     try {
@@ -738,6 +849,7 @@ export class Backend {
     }
     requireActiveScreen(await this.readScreen());
     if (state !== AuthenticationStatus.Unlocked) {
+      this.notifyLocked();
       throw new AkbError("VAULT_LOCKED", "Run akb auth unlock in your terminal.", 4);
     }
     // MVP deliberately requires a fresh successful online sync for all vault reads.
@@ -789,6 +901,8 @@ export class Backend {
       result = await this.assertPasskey(items, passkey, account.id, targets[0]);
     } else if (registration) {
       result = await this.registerPasskey(items, registration, account.id, targets[0]);
+    } else if (request.operation === "discard") {
+      result = await this.discardPasskey(account.id);
     } else if (secretSpecs) {
       result = { values: await resolveSecrets(items, secretSpecs, this.totp) };
       secretSpecs.forEach((spec, index) => {

@@ -1,0 +1,114 @@
+import { execFile } from "node:child_process";
+import { accessSync, constants } from "node:fs";
+
+import { AkbError } from "./protocol";
+
+/**
+ * Linux keeps the session key in the Secret Service (gnome-keyring, KWallet, KeePassXC and
+ * others speak it), the counterpart of the macOS Keychain and the Windows Credential Manager.
+ * The `secret-tool` command from libsecret is the stable way to reach it without linking a
+ * native library into the CLI. Headless servers have no Secret Service; they keep using the
+ * local session service instead.
+ */
+
+const SERVICE = "dev.agentkeybox.session.v1";
+
+/** A D-Bus session and `secret-tool` are both needed to reach a keyring. */
+export function secretServiceAvailable(): boolean {
+  if (process.platform !== "linux") {
+    return false;
+  }
+  // The keyring is reached over the session bus. Without an address there is no bus to use,
+  // and a headless host should keep the local session service.
+  if (!process.env.DBUS_SESSION_BUS_ADDRESS) {
+    return false;
+  }
+  return commandExists("secret-tool");
+}
+
+function commandExists(name: string): boolean {
+  const dirs = (process.env.PATH ?? "").split(":");
+  for (const dir of dirs) {
+    if (!dir) {
+      continue;
+    }
+    try {
+      accessSync(`${dir}/${name}`, constants.X_OK);
+      return true;
+    } catch {
+      // Keep looking.
+    }
+  }
+  return false;
+}
+
+function run(args: string[], input?: string): Promise<{ status: number; stdout: string }> {
+  return new Promise((resolve) => {
+    // secret-tool needs the D-Bus session address to reach the keyring, and nothing else:
+    // in particular no BW_SESSION or other AKB state.
+    const env: NodeJS.ProcessEnv = {};
+    for (const name of ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME", "PATH"]) {
+      if (process.env[name] !== undefined) {
+        env[name] = process.env[name];
+      }
+    }
+    const child = execFile(
+      "secret-tool",
+      args,
+      { env, maxBuffer: 4096, timeout: 5000 },
+      (error, stdout) => {
+        const status = error ? (typeof error.code === "number" ? error.code : -1) : 0;
+        resolve({ status, stdout: status === 0 ? stdout : "" });
+      },
+    );
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input);
+  });
+}
+
+/**
+ * Read, save or remove the session key for a profile. The key travels over the tool's stdin
+ * and stdout, never on a command line. A missing item is `undefined`, not an error.
+ */
+export async function secretServiceSession(
+  account: string,
+  operation: "read" | "save" | "remove",
+  key?: string,
+): Promise<string | undefined> {
+  const base = ["service", SERVICE, "account", account];
+  if (operation === "save") {
+    const { status } = await run(
+      ["store", "--label", `AgentKeybox session ${account}`, ...base],
+      key,
+    );
+    if (status !== 0) {
+      throw unavailable();
+    }
+    return undefined;
+  }
+  if (operation === "remove") {
+    const { status } = await run(["clear", ...base]);
+    // secret-tool reports "no such item" with exit status 1; removing it again is not an error.
+    if (status !== 0 && status !== 1) {
+      throw unavailable();
+    }
+    return undefined;
+  }
+  const { status, stdout } = await run(["lookup", ...base]);
+  if (status === 1) {
+    // secret-tool reports "no such item" with exit status 1.
+    return undefined;
+  }
+  if (status !== 0) {
+    throw unavailable();
+  }
+  return stdout;
+}
+
+function unavailable(): AkbError {
+  return new AkbError(
+    "CREDENTIAL_STORE_UNAVAILABLE",
+    "AKB could not access its session in the Secret Service.",
+    4,
+  );
+}

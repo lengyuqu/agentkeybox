@@ -1,4 +1,8 @@
 import { randomBytes } from "node:crypto";
+import * as fs from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
 
 import { of } from "rxjs";
 
@@ -9,6 +13,7 @@ import type { ServiceContainer } from "../service-container/service-container";
 
 import { AuditRecord } from "./audit";
 import { Backend } from "./backend";
+import { loadPendingPasskey, savePendingPasskey } from "./pending-passkey";
 
 jest.mock("../auth/commands/lock.command", () => ({ LockCommand: jest.fn() }));
 jest.mock("../auth/commands/login.command", () => ({ LoginCommand: jest.fn() }));
@@ -114,5 +119,49 @@ describe("registering a passkey: what is refused before anything is created", ()
         ],
       },
     ]);
+  });
+});
+
+describe("discarding a passkey whose registration failed", () => {
+  const pending = {
+    cipher_id: "login-1",
+    credential_id: "cred-1",
+    created_at: "2026-11-26T00:00:00.000Z",
+  };
+
+  function discardFixture(credentials: { rpId: string; credentialId?: string }[]) {
+    const dir = mkdtempSync(path.join(tmpdir(), "akb-discard-"));
+    const state = fixture({
+      login: { username: "alice", password: "pw", fido2Credentials: credentials },
+    });
+    state.backend.setUnlockHook(dir, undefined);
+    savePendingPasskey(dir, pending);
+    return { ...state, dir };
+  }
+
+  it("removes exactly the pending passkey and clears the record", async () => {
+    const { backend, dir } = discardFixture([{ rpId: "example.com", credentialId: "cred-1" }]);
+    const result = await backend.dispatch({ operation: "discard" });
+    expect(result).toEqual({ discarded: true, id: "login-1" });
+    expect(loadPendingPasskey(dir)).toBeUndefined();
+    expect(fs.existsSync(path.join(dir, "pending-passkey.json"))).toBe(false);
+  });
+
+  it("refuses when no registration is pending", async () => {
+    const state = fixture();
+    state.backend.setUnlockHook(mkdtempSync(path.join(tmpdir(), "akb-discard-")), undefined);
+    await expect(state.backend.dispatch({ operation: "discard" })).rejects.toMatchObject({
+      code: "NO_PENDING_PASSKEY",
+    });
+  });
+
+  it("never removes a passkey someone else put there in the meantime", async () => {
+    const { backend, dir } = discardFixture([
+      { rpId: "example.com", credentialId: "someone-elses" },
+    ]);
+    await expect(backend.dispatch({ operation: "discard" })).rejects.toMatchObject({
+      code: "PASSKEY_CHANGED",
+    });
+    expect(loadPendingPasskey(dir)).toBeUndefined();
   });
 });
