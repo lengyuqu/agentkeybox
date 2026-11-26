@@ -17,7 +17,7 @@ import {
   startSessionState,
   touchSessionState,
 } from "./session-state";
-import { isSessionKey, storedSession } from "./session-store";
+import { isSessionKey, removeStoredSession, storedSession } from "./session-store";
 import { loadUnlockHook } from "./unlock-hook";
 
 async function windowsProfileDirectory(dir: string): Promise<string> {
@@ -85,7 +85,7 @@ export async function runForegroundCommand(profile: string, request: Request): P
     if (operation === "status" || VAULT_ACCESS.includes(operation)) {
       if (sessionExpired(dir, loadPolicy(dir, noSessionLimits))) {
         // The limit the user set has passed: forget the session, so the vault needs an unlock.
-        await storedSession(dir, "remove");
+        await removeStoredSession(dir);
         removeSessionState(dir);
         expired = true;
       } else {
@@ -95,7 +95,7 @@ export async function runForegroundCommand(profile: string, request: Request): P
         }
       }
     } else if (operation === "lock" || operation === "logout") {
-      await storedSession(dir, "remove");
+      await removeStoredSession(dir);
       removeSessionState(dir);
     }
     process.env.BW_NOINTERACTION = "true";

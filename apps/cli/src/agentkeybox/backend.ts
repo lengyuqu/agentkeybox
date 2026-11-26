@@ -1,4 +1,3 @@
-
 import { spawn } from "node:child_process";
 
 import { filter, firstValueFrom, timeout } from "rxjs";
@@ -32,11 +31,7 @@ import {
   PasskeyRequest,
   registrationReply,
 } from "./passkey";
-import {
-  clearPendingPasskey,
-  loadPendingPasskey,
-  savePendingPasskey,
-} from "./pending-passkey";
+import { clearPendingPasskey, loadPendingPasskey, savePendingPasskey } from "./pending-passkey";
 import { deadline, defaultPolicy, SessionPolicy } from "./policy";
 import {
   AkbError,
@@ -54,6 +49,7 @@ import {
   VAULT_WRITES,
 } from "./protocol";
 import { requireActiveScreen, screenState } from "./screen";
+import { sessionStore, sessionStoreIsWeak } from "./session-store";
 import { claimUnlockHook, UnlockHook } from "./unlock-hook";
 import {
   applyField,
@@ -550,6 +546,8 @@ export class Backend {
                 : null,
       server: env.getUrls().base,
       email: account?.email,
+      session_store: sessionStore(),
+      session_store_weak: sessionStoreIsWeak(),
       last_sync_at: await s.syncService.getLastSync(),
       session_policy: this.policy(),
       expires_at:

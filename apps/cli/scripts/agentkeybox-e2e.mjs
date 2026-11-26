@@ -23,6 +23,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -32,23 +33,9 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 const windows = process.platform === "win32";
-// Every platform runs each command in its own process; there is no resident service any more.
-// Linux still needs a Secret Service to keep a session between commands, so record whether
-// this host has one (the checks below that rely on a keyring are skipped without it).
-const secretTool = (() => {
-  if (process.platform !== "linux") {
-    return true;
-  }
-  if (!process.env.DBUS_SESSION_BUS_ADDRESS) {
-    return false;
-  }
-  try {
-    execFileSync("which", ["secret-tool"], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-})();
+// Every platform runs each command in its own process; there is no resident service.
+// Linux keeps the session in a Secret Service when one is available and in a private file
+// otherwise, so the session checks below run on both.
 const helperName = windows ? "akb-credentials.exe" : "akb-keychain";
 let binary = process.env.AKB_TEST_BINARY && path.resolve(process.env.AKB_TEST_BINARY);
 const cli = fileURLToPath(new URL("../build-akb/akb.js", import.meta.url));
@@ -471,9 +458,9 @@ try {
     assert.equal(screenState, "unlocked");
     pass("CLI recognizes the active desktop session");
   } else {
-    // Linux has no desktop-lock gate in this build; the Secret Service is the session store.
+    // Linux has no desktop-lock gate in this build.
     assert.equal(screenState, "not_applicable");
-    pass("CLI runs in the foreground on Linux with a Secret Service session store");
+    pass("CLI runs in the foreground on Linux");
   }
   // API key login: fetch the account's personal API key with the session token, then log in
   // again using it. The secret only ever travels over stdin.
@@ -1621,15 +1608,27 @@ try {
   for (const value of [password, secret, updated]) {
     assert.ok(!snapshot.includes(value));
   }
-  assert.deepEqual(
-    readdirSync(path.join(home, "profiles/default")).sort(),
-    // Foreground profiles also keep the session clock and the limits file: timestamps and
-    // durations, nothing secret.
-    // pending-passkey.json holds the id of the last passkey AKB created, so a failed
-    // registration can be undone; it contains identifiers, never key material.
-    ["audit.log", "bw", "pending-passkey.json", "session-policy.json", "session-state.json"],
-  );
-  pass("no plaintext password, secret or session file persisted");
+  // A profile keeps the vault cache, the audit log, the session clock and the limits file
+  // (timestamps and durations, nothing secret), plus pending-passkey.json, which holds the id
+  // of the last passkey AKB created so a failed registration can be undone.
+  const expected = [
+    "audit.log",
+    "bw",
+    "pending-passkey.json",
+    "session-policy.json",
+    "session-state.json",
+  ];
+  // On a Linux host without a Secret Service the session key falls back to a private file.
+  // That is a deliberate downgrade, so it is expected here and reported by `status`.
+  const status = (await akb(["status", "--json"])).json.data;
+  if (status.session_store === "file") {
+    expected.push("session-key");
+    assert.equal(status.session_store_weak, true);
+    const mode = statSync(path.join(home, "profiles/default/session-key")).mode & 0o777;
+    assert.equal(mode, 0o600, "A file session key is private");
+  }
+  assert.deepEqual(readdirSync(path.join(home, "profiles/default")).sort(), expected.sort());
+  pass("no plaintext password or secret persisted; the session store is reported");
 
   const help = await exec(binary || process.execPath, binary ? ["--help"] : [cli, "--help"], {
     env,

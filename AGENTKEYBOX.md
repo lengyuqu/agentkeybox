@@ -277,7 +277,14 @@ macOS 用 Keychain，Windows 用凭据管理器，Linux 用 Secret Service。AKB
 - `secret-tool` 在 `PATH` 里（Debian/Ubuntu 装 `libsecret-tools`，Fedora 装 `libsecret`）；
 - 一个已解锁的钥匙环（gnome-keyring、KWallet、KeePassXC 等都提供 Secret Service）。
 
-三者都满足时，会话恢复密钥存在钥匙环里，和 macOS/Windows 行为一致。**缺任意一个（典型是服务器、容器、SSH 无桌面会话）时 AKB 会直接返回 `CREDENTIAL_STORE_UNAVAILABLE`**：既然没有常驻服务可以暂存会话密钥，它不会退回到把密钥写进 profile 这种更弱的做法。这类主机上每条保险库命令都需要先解锁，实际上不适合无人值守使用。
+三者都满足时，会话恢复密钥存在钥匙环里，和 macOS/Windows 行为一致。
+
+**缺任意一个（典型是服务器、容器、SSH 无桌面会话）时，AKB 退回到把会话密钥写进 profile 目录的 `session-key` 文件（0600）。** 这是明确的功能优先取舍：没有常驻服务就没有内存可以暂存，不落盘就只能每条命令重新解锁。要清楚它的安全含义——
+
+- 会话密钥能解开本地保险库缓存。同一操作系统用户（以及能离线读取磁盘的人）拿到这个文件就拿到了已解锁的保险库。macOS Keychain、Windows 凭据管理器和 Secret Service 都提供了更多保护（访问控制、与登录会话绑定、锁屏门控）。
+- 因此 `status` 会如实报告当前用的是哪种存储：`session_store` 为 `keychain`、`credential_manager`、`secret_service` 或 `file`，同时 `session_store_weak` 在文件兜底时为 `true`。脚本可以据此判断自己跑在哪种环境里。
+- 文件被截断或改写时按"没有会话"处理，不会当成可用的密钥；`lock`、`logout` 和会话到期会同时清掉钥匙环与文件，避免切换存储后留下残留。
+- 锁屏门控在 Linux 上仍然不存在（`screen_state` 为 `not_applicable`），所以文件兜底的主机上，唯一的时间限制来自 `session policy`。建议这类主机显式设置 `--idle` 和 `--max`。
 
 ### 解锁提示
 
@@ -350,6 +357,8 @@ node apps/cli/scripts/agentkeybox-e2e.mjs
 2026-11-24 SSH 密钥写入支持：`item create --type ssh` 与 `item set --field private_key` 新增 SSH 密钥条目（上游 `CipherType.SshKey`）的写入。生成用上游 SDK 的 `generate_ssh_key`（Ed25519），导入用 `import_ssh_key`（未加密的 OpenSSH 或 PKCS8 私钥，ed25519 或 RSA），公钥和 SHA256 指纹由 SDK 派生。私钥与密码同规则：只走标准输入或由 AKB 生成，不回显；MCP 的 `akb_create`（`type: ssh`）和 `akb_rotate`（`field: private_key`）只支持生成，导入不开放给 MCP，因为那会让值经过 agent 的上下文。单元测试由 167 项增至 176 项全部通过，类型检查无错误；源码构建与独立版各 33 项端到端检查通过、退出码 0，新增的 3 项覆盖生成与导入不打印私钥、轮换与类型拒绝、`run` 注入多行私钥并整体打码，审计日志的“不含值”检查也加入了私钥。SDK 的 wasm SSH API 在 pkg 独立版里可用，无需打包改动。Linux 与 macOS 的端到端记录早于这 3 项检查，未重跑。
 
 本轮环境说明：验证机是内置 Administrator 账户且 UAC 关闭（`EnableLUA=0`），不存在当前用户的普通权限令牌，普通权限环境的验收仍待在有标准用户或开启 UAC 的机器上做。系统 `Temp` 的 ACL 被其他沙箱工具加入了额外的组（Modify 权限），AKB 的 `UNSAFE_DIRECTORY` 检查正确地拒绝了它；测试改用当前用户所有、DACL 干净的私有目录作为 `TEMP`。OpenSSL 用最小配置文件绕开本机配置里的 `keyid:nonss` 笔误。这两项都只影响测试环境，不改变产品检查。锁屏步骤本轮重试失败：验证机通过 RDP 接入，Win+L 锁定的是本地客户端而不是远程会话，脚本在 180 秒内没有观察到锁屏状态；这是测试环境限制，不是产品缺陷，锁屏门控沿用 2026-11-22 的实测记录。在 RDP 中重跑需要用 Ctrl+Alt+End → 锁定，或 `tsdiscon` 断开后重连。
+
+2026-11-26 Linux 会话存储改为两级：有 Secret Service 时用钥匙环，没有时退回到 profile 目录的 `session-key` 文件（0600），并在 `status` 里用 `session_store` / `session_store_weak` 如实报告。理由是没有常驻服务后，headless 主机不落盘就只能每条命令重新解锁，功能无法与 macOS/Windows 对齐。文件被截断或改写按"无会话"处理；`lock`、`logout`、会话到期会同时清掉钥匙环和文件。验证：headless（无 D-Bus、无钥匙环）端到端 34 项通过，`status` 报 `session_store: file`、`session_store_weak: true`，且断言该文件权限为 0600；有 Secret Service 时另跑一轮确认走钥匙环且不产生该文件。macOS 上 `status` 报 `session_store: keychain`。
 
 2026-11-26 Linux Secret Service 支持：Linux 在检测到 Secret Service（`secret-tool` 可用且有 D-Bus 会话）时改为前台单发，会话恢复密钥交给 Secret Service。**随后移除了常驻后台服务：全平台统一前台单发，headless Linux 直接报 `CREDENTIAL_STORE_UNAVAILABLE`，不再有 `service` 命令。**同时修复一个 Linux 暴露出来的缺陷：`status` 的前台早退分支把 `not_applicable`（Linux 无桌面锁屏概念）当成锁屏，导致登录失败后状态错误地报 `locked` 而不是 `unauthenticated`；现在只有 `locked` 和 `unavailable` 会阻断。验证方式：Docker 里的 `node:24` + `dbus-launch` + `gnome-keyring-daemon` + `libsecret-tools`，跑真实 Vaultwarden 端到端。Linux 前台模式端到端：34 项全部通过，退出码 0（2026-11-26，Docker `node:24` + `dbus-launch` + `gnome-keyring-daemon` + `libsecret-tools`，真实 Vaultwarden）。这一轮同时修了三处只在 Linux 前台模式下才暴露的问题：`secret-tool` 没有 `--version`（用它探测会把前台误判成 headless）、TOTP 断言只看调用前后的秒数、跨 30 秒窗口时会误报（改成容忍窗口翻转），、e2e 里 `screen_state` 期望值写死为 `unlocked`（Linux 无桌面锁屏概念，应为 `not_applicable`），以及 `service stop` 的错误容忍仍写死 `darwin`——Linux 前台模式下本来就没有服务可停，却会把 `SERVICE_STOPPED` 当失败抛给调用方。
 
