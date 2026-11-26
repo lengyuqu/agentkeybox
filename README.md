@@ -1,10 +1,50 @@
-# AgentKeybox
+# AgentKeybox — Password Manager CLI for AI Agents
 
-AgentKeybox is an experimental Vaultwarden client for agents, built on Bitwarden's GPL client code. It can inject credentials into a child process and offers an MCP server designed not to return credential values directly. This is a development build, not a security guarantee or a production release.
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE.txt)
+[![Release](https://img.shields.io/github/v/release/lengyuqu/agentkeybox?include_prereleases&label=release)](https://github.com/lengyuqu/agentkeybox/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-lightgrey)](AGENTKEYBOX.md)
+[![MCP](https://img.shields.io/badge/MCP-server-green.svg)](#mcp-server-for-agent-frameworks)
 
-[简体中文](README.zh-CN.md) · [中文使用与验收说明](AGENTKEYBOX.md) · [Upstream Bitwarden README](README.bitwarden.md)
+**English** · [简体中文](README.zh-CN.md)
 
-## Install (prebuilt binaries)
+AgentKeybox (`akb`) is an open-source **password manager CLI built for AI agents**. It connects to your self-hosted [Vaultwarden](https://github.com/dani-garcia/vaultwarden) / Bitwarden vault and lets agents **use credentials without ever seeing them**: secrets are injected into child-process environment variables instead of being printed, and the bundled [MCP](#mcp-server-for-agent-frameworks) server is designed so that **no tool ever returns a secret value** into the model's context. One CLI covers passwords, TOTP codes, SSH keys, and passkeys — with a value-free audit log.
+
+> **Status: experimental development build.** End-to-end tested against real Vaultwarden, but not a security guarantee and not a production release. See [Security model & limitations](#security-model--limitations) and the full [verification log](AGENTKEYBOX.md).
+
+**Why it exists:** coding agents run commands, and commands need secrets. Pasting a password into a prompt, a `.env` file, or a command-line argument leaks it into agent context, chat logs, and shell history. AgentKeybox closes that gap: the agent works with **references** (`ref:github/ci`), never with values.
+
+## Table of contents
+
+- [Features](#features)
+- [Quick start](#quick-start)
+- [Credential injection with `akb run`](#credential-injection-with-akb-run)
+- [MCP server for agent frameworks](#mcp-server-for-agent-frameworks)
+- [Security model & limitations](#security-model--limitations)
+- [How AgentKeybox compares](#how-agentkeybox-compares)
+- [FAQ](#faq)
+- [Building from source](#building-from-source)
+- [Documentation](#documentation)
+- [Source and license](#source-and-license)
+- [Security reports](#security-reports)
+
+## Features
+
+| Area | What you get |
+| --- | --- |
+| **Agent-safe secrets** | `akb run` injects values into child-process env vars and redacts them from stdout/stderr; values never enter the agent's context, conversation, or logs |
+| **MCP server** | `akb mcp` for Claude Code, Cursor, and other MCP clients — find, create, rotate, and *use* credentials, with no tool that returns a secret value |
+| **Password manager core** | Search logins by text or URL, read metadata, generate/rotate passwords, soft-delete with restore — all against your own Vaultwarden server |
+| **TOTP / 2FA** | Generate one-time codes from vault TOTP seeds; inject with `#totp`, including expiry-aware timing |
+| **SSH keys** | Generate Ed25519 key pairs or import existing private keys; rotate keys; inject multi-line private keys as env vars |
+| **Passkeys (FIDO2/WebAuthn)** | `passkey assert` to sign in and `passkey create` to register — the private key never leaves the vault |
+| **Session & lock-screen gating** | macOS Keychain / Windows Credential Manager session storage; refuses to read while the desktop is locked; idle and max-age session limits |
+| **Audit log** | JSON-lines `audit.log` records which reference was used by which command, when — never the values |
+| **Zero runtime deps** | Prebuilt binaries need no Node.js, npm, or `bw` at runtime |
+| **Agent skill included** | A ready-made [Claude-style agent skill](skills/agentkeybox/SKILL.md) teaching agents the "never touch the value" rules |
+
+## Quick start
+
+### Install (prebuilt binaries)
 
 **macOS Apple Silicon (arm64), via Homebrew:**
 
@@ -21,7 +61,108 @@ scoop install agentkeybox
 
 Both install the `akb` CLI and its platform helper in one directory; no Node.js, npm or `bw` is needed at runtime. Checksums are published in the [release notes](https://github.com/lengyuqu/agentkeybox/releases/latest).
 
-## Build
+### First commands
+
+```bash
+akb --profile home config server https://vault.example.com
+akb --profile home auth login --email you@example.com   # master password is read hidden from the terminal
+akb --profile home sync
+akb --profile home account list --search github --json   # metadata only, never values
+```
+
+Then let an agent use a credential **without exposing it**:
+
+```bash
+akb --profile home run --env GH_TOKEN=ref:github/ci -- gh pr list
+```
+
+The value of `GH_TOKEN` exists only inside the child process environment. `gh` receives it; the agent's context and conversation logs never do.
+
+## Credential injection with `akb run`
+
+`run` is the primary way agents consume secrets:
+
+```bash
+akb --profile home run \
+  --env GH_TOKEN=ref:github/ci \
+  --env DB_USER=ref:db/prod#username \
+  -- gh pr list
+```
+
+- `--env NAME=<reference>[#field]` — references are `ref:<exact-name>` or `id:<uuid>`; fields include `password`, `username`, `notes`, `private_key`, `totp`, `custom:<name>`.
+- Values are resolved up front; if any reference fails, the command never starts.
+- The command is executed directly, **not through a shell** — no argument interpretation, no expansion.
+- Injected values are redacted from the child's stdout/stderr as `[REDACTED:<VAR>]`, covering raw, JSON-escaped, URL-encoded, base64, base64url and hex forms. This is best-effort leakage prevention, not a sandbox.
+- Nothing is written to `.env`-style files; the command line only ever contains references.
+- Exit codes pass through unchanged; `--json` distinguishes AKB errors from child exit codes.
+
+## MCP server for agent frameworks
+
+Register one MCP server and every agent framework can use your vault — with hard limits on what it can see:
+
+```json
+{ "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["mcp"] } } }
+```
+
+| Tool | What it does |
+| --- | --- |
+| `akb_status` | Whether the vault is unlocked (it never asks the model for your master password) |
+| `akb_find` / `akb_show` | Find and describe logins — **metadata only** |
+| `akb_run` | The only way to *use* a credential: inject into env vars and run a command, output redacted |
+| `akb_passkey_assert` / `akb_passkey_create` | Sign challenges and register passkeys; the private key stays in the vault |
+| `akb_create` / `akb_rotate` / `akb_delete` / `akb_restore` | Manage items — new values are generated by AKB or typed via stdin, never sent as tool arguments |
+
+There is deliberately **no tool that reads a password, TOTP seed, or any field value**. Need a code? Inject it with `akb_run`. A `--read-only` flag offers only the read/use subset.
+
+## Security model & limitations
+
+What AgentKeybox is designed to do:
+
+- Keep credential values out of the agent's context, conversation records, and logs. The agent references `ref:github/ci`; only the child process ever holds the value.
+- Store the session-recovery key in the macOS Keychain / Windows Credential Manager, and refuse reads while the screen is locked or the session is disconnected.
+- Record a value-free audit trail (`audit.log`, 0600 on POSIX) of who used which reference and when.
+- Soft-delete only: agents can trash items but never permanently destroy them.
+
+What it is **not**:
+
+- The redaction in `run` is best-effort, **not a sandbox for an untrusted agent** — an agent that deliberately transforms a value before printing it can still leak it.
+- Not yet verified against real browsers, real MCP clients, SSO/2FA-enrolled accounts, or organization-shared items; passkey creation is store-then-register, not atomic.
+- No release-grade code signing/notarization yet. This is an **experimental development build**.
+
+The full security boundary, platform notes (macOS/Windows/Linux), and the complete verification matrix live in [AGENTKEYBOX.md](AGENTKEYBOX.md) (Chinese).
+
+## How AgentKeybox compares
+
+| | AgentKeybox | `bw` CLI + shell glue | `.env` files / argv | Cloud secret managers (Vault, KMS) |
+| --- | --- | --- | --- | --- |
+| Designed for AI agents | ✅ references, MCP, redaction | ❌ prints values to stdout | ❌ values visible everywhere | ⚠️ needs agent-side plumbing |
+| Secret never enters agent context | ✅ env injection + no-value MCP tools | ❌ | ❌ | ⚠️ depends on client |
+| Self-hosted / open source | ✅ Vaultwarden, GPL-3.0 | ✅ | n/a | ⚠️ varies |
+| TOTP + SSH keys + passkeys | ✅ | ✅ (TOTP/SSH) | ❌ | ❌ |
+| Value-free audit log | ✅ | ❌ | ❌ | ⚠️ varies |
+| Extra server to run | ❌ none | ❌ none | ❌ none | ✅ required |
+
+## FAQ
+
+**How do I let an AI coding agent use a password without putting it in the prompt?**
+Store it in your Vaultwarden vault, give the agent the reference (`ref:github/ci`), and let it run `akb run --env NAME=ref:github/ci -- <command>`. The value is injected into the child process environment and never printed.
+
+**Does AgentKeybox work with Vaultwarden / self-hosted Bitwarden?**
+Yes — it is built for self-hosted Vaultwarden servers (HTTPS required). It speaks the Bitwarden vault format via the official GPL client stack.
+
+**How is this different from the official Bitwarden CLI (`bw`)?**
+`bw` decrypts and prints values for a human at a terminal. AgentKeybox is built for the agent case: it returns metadata by default, exposes values only through env-var injection, ships an MCP server that cannot return secret values, and adds lock-screen gating plus a value-free audit log.
+
+**Can the MCP server leak passwords to the model?**
+No tool returns field values by design. Credentials are only used via `akb_run`, which passes them to a child process and redacts them from its output. (Redaction is best-effort; see limitations above.)
+
+**Where is my data stored?**
+Vault data stays with your Vaultwarden server; locally AKB keeps an encrypted vault cache under `~/.agentkeybox/profiles/`, with the session key in your OS keychain and an audit log next to it. Details in [AGENTKEYBOX.md](AGENTKEYBOX.md).
+
+**Is it production-ready?**
+Not yet — it's an experimental development build with a thorough testing record but real gaps (see [Security model & limitations](#security-model--limitations)).
+
+## Building from source
 
 Requires Node.js 24.17 or later and npm 11. From the repository root:
 
@@ -31,7 +172,15 @@ npm run build:akb --workspace @bitwarden/cli
 node apps/cli/build-akb/akb.js --help
 ```
 
-On Windows, run the build in a Visual Studio x64 developer shell so `cl.exe` is available. Windows and macOS packaging, testing, security boundaries and known limitations are documented in [AGENTKEYBOX.md](AGENTKEYBOX.md). In particular, output redaction is best effort and is not a sandbox for an untrusted agent.
+The `./akb` launcher in the repository root can be used in place of `akb`. On Windows, run the build in a Visual Studio x64 developer shell so `cl.exe` is available. Windows and macOS packaging, testing, security boundaries and known limitations are documented in [AGENTKEYBOX.md](AGENTKEYBOX.md).
+
+## Documentation
+
+- [AGENTKEYBOX.md](AGENTKEYBOX.md) — full usage, acceptance criteria, verification matrix, security boundary (Chinese)
+- [Agent skill for AI agents](skills/agentkeybox/SKILL.md) — teach Claude Code / compatible agents the safe-use rules
+- [docs/cipher-types.md](docs/cipher-types.md) — vault item type notes
+- [README.bitwarden.md](README.bitwarden.md) — upstream Bitwarden README
+- [SECURITY.md](SECURITY.md) — reporting security issues
 
 ## Source and license
 
