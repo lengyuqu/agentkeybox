@@ -18,9 +18,11 @@ export async function storedSession(
   const account = createHash("sha256").update(dir).digest("hex");
   if (process.platform === "linux") {
     if (!secretServiceAvailable()) {
+      // Without a resident service and without a keyring there is nowhere to keep the
+      // session key. Say so plainly instead of falling back to a weaker store.
       throw new AkbError(
         "CREDENTIAL_STORE_UNAVAILABLE",
-        "This Linux session has no Secret Service; AKB uses its local session service instead.",
+        "Linux needs a Secret Service (install libsecret-tools and run a D-Bus session with an unlocked keyring) to keep the session between commands.",
         4,
       );
     }

@@ -21,21 +21,21 @@
 
 ### 验证情况
 
-| 平台和环节                                             | 状态                                                                                                                                                        |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Windows，真实 Vaultwarden 端到端（30 项）              | 通过。移除商业模块并修复代理打包缺陷后于 2026-11-23 重跑，用 `node apps/cli/build-akb/akb.js` 运行，退出码 0，见“验证”                                      |
-| Linux，后台服务模式，真实 Vaultwarden 端到端（31 项）  | 通过。在 Docker 里的 `node:24`（Debian、x86_64，以 root 运行）中运行，宿主是 WSL2 上的 Docker Desktop，见“验证”。含 Unix 套接字服务、重启、空闲和总时长超时 |
-| Linux，AKB 单元测试（167 项）                          | 全部通过，包括 `policy.spec`                                                                                                                                |
-| Linux，CNB 流水线（类型检查、AKB 单元测试、独立构建）  | 核实时（共 20 次运行）全部成功，包括每一次合并到 `main`                                                                                                     |
-| Windows，AKB 单元测试（167 项）                        | 全部通过。`policy.spec` 的 POSIX 权限位断言改为仅在 POSIX 平台执行（Windows 报告 0666，私有访问由 profile 目录的 DACL 保证）                                |
-| macOS，真实 Vaultwarden 端到端（30 项）                | 通过。移除商业模块后重跑，退出码 0，含 Keychain 助手、锁屏门控、空闲与总时长上限；运行期间锁屏会让检查停在 `SCREEN_LOCKED`，解锁后全绿                      |
-| macOS 独立可执行文件（`dist:akb:mac-arm64`）           | 早前验证过；移除商业模块这一轮没有重跑                                                                                                                      |
-| 真实 Linux 机器、桌面环境                              | **没有验证。** Linux 的端到端是在容器里以 root 运行的，不是在装有桌面的 Linux 主机上，也没有用普通用户跑                                                    |
-| Windows 锁屏门控的端到端步骤（`AKB_TEST_SCREEN_LOCK`） | 2026-11-22 实测通过：真实锁屏时拒绝读取，解锁后无需重新输入主密码即可同步和读取。2026-11-23 在 RDP 会话中重试未成功（见“验证”），沿用前次记录               |
-| 打包出的 `akb.exe`（`dist:akb:win-x64`）               | 通过：2026-11-23 用修复后的构建重跑 30 项端到端检查，退出码 0（带空格路径、PATH 排除 Node/npm/bw）；锁屏步骤见上一行                                        |
-| Windows 普通权限（标准用户 / UAC 开启）环境            | **没有验证。** 验证机是内置 Administrator 账户且 UAC 关闭，所有进程都持完整令牌；私有 TEMP 只满足目录检查，不等同于标准用户环境                             |
-| Windows，代理路径（`http_proxy`/`https_proxy`）        | 通过。2026-11-24 用独立进程的记录代理实测 4 轮登录（源码构建与打包 exe），流量全部经代理隧道，未绕过，见“验证”                                              |
-| Windows，SSH 密钥写入（生成、导入、轮换、注入）        | 通过。2026-11-24 源码构建与打包 exe 各 33 项端到端检查全过，退出码 0，见“验证”。Linux 与 macOS 的记录早于 SSH 检查，未含这 3 项                             |
+| 平台和环节                                             | 状态                                                                                                                                          |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Windows，真实 Vaultwarden 端到端（30 项）              | 通过。移除商业模块并修复代理打包缺陷后于 2026-11-23 重跑，用 `node apps/cli/build-akb/akb.js` 运行，退出码 0，见“验证”                        |
+| Linux，真实 Vaultwarden 端到端（31 项，历史记录）      | 通过。当时用的是后台服务模式；该模式已在 2026-11-26 移除，见“验证”                                                                            |
+| Linux，AKB 单元测试（167 项）                          | 全部通过，包括 `policy.spec`                                                                                                                  |
+| Linux，CNB 流水线（类型检查、AKB 单元测试、独立构建）  | 核实时（共 20 次运行）全部成功，包括每一次合并到 `main`                                                                                       |
+| Windows，AKB 单元测试（167 项）                        | 全部通过。`policy.spec` 的 POSIX 权限位断言改为仅在 POSIX 平台执行（Windows 报告 0666，私有访问由 profile 目录的 DACL 保证）                  |
+| macOS，真实 Vaultwarden 端到端（30 项）                | 通过。移除商业模块后重跑，退出码 0，含 Keychain 助手、锁屏门控、空闲与总时长上限；运行期间锁屏会让检查停在 `SCREEN_LOCKED`，解锁后全绿        |
+| macOS 独立可执行文件（`dist:akb:mac-arm64`）           | 早前验证过；移除商业模块这一轮没有重跑                                                                                                        |
+| 真实 Linux 机器、桌面环境                              | **没有验证。** Linux 的端到端是在容器里以 root 运行的，不是在装有桌面的 Linux 主机上，也没有用普通用户跑                                      |
+| Windows 锁屏门控的端到端步骤（`AKB_TEST_SCREEN_LOCK`） | 2026-11-22 实测通过：真实锁屏时拒绝读取，解锁后无需重新输入主密码即可同步和读取。2026-11-23 在 RDP 会话中重试未成功（见“验证”），沿用前次记录 |
+| 打包出的 `akb.exe`（`dist:akb:win-x64`）               | 通过：2026-11-23 用修复后的构建重跑 30 项端到端检查，退出码 0（带空格路径、PATH 排除 Node/npm/bw）；锁屏步骤见上一行                          |
+| Windows 普通权限（标准用户 / UAC 开启）环境            | **没有验证。** 验证机是内置 Administrator 账户且 UAC 关闭，所有进程都持完整令牌；私有 TEMP 只满足目录检查，不等同于标准用户环境               |
+| Windows，代理路径（`http_proxy`/`https_proxy`）        | 通过。2026-11-24 用独立进程的记录代理实测 4 轮登录（源码构建与打包 exe），流量全部经代理隧道，未绕过，见“验证”                                |
+| Windows，SSH 密钥写入（生成、导入、轮换、注入）        | 通过。2026-11-24 源码构建与打包 exe 各 33 项端到端检查全过，退出码 0，见“验证”。Linux 与 macOS 的记录早于 SSH 检查，未含这 3 项               |
 
 ### 没有验证过的
 
@@ -251,7 +251,7 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 
 ## 会话与数据边界
 
-- macOS 和 Windows 上每次调用都在当前进程装配 Bitwarden CLI 服务，同步和读取结束后退出。Linux 在有 Secret Service（`secret-tool` 可用且有 D-Bus 会话）时同样走前台单发，会话恢复密钥交给 Secret Service（gnome-keyring、KWallet 等）；没有 Secret Service 的 headless 主机（服务器、容器）回退到原有后台服务，`service` 命令只在回退模式下出现。
+- **所有平台都走前台单发：没有常驻后台服务，也没有本地套接字。** 每次调用都在当前进程里直接装配 Bitwarden 的 `ServiceContainer`，同步和读取结束后退出。会话恢复密钥交给系统凭据存储：macOS 是 Keychain，Windows 是凭据管理器，Linux 是 Secret Service（gnome-keyring、KWallet 等）。
 - 服务器必须使用 HTTPS，包括本地测试。私有 CA 可通过 Node 的 `NODE_EXTRA_CA_CERTS` 指向受信任证书。
 - 默认数据目录为 `~/.agentkeybox/profiles/<profile>/bw`，可用 `AKB_HOME` 隔离。每个 profile 的操作串行，避免并发进程覆盖同一个本地数据库。
 - 首次登录或执行 `auth unlock` 后，macOS 把 Bitwarden 会话恢复密钥交给 Keychain，Windows 交给当前用户的 Credential Manager。后续命令可恢复会话。主密码和会话恢复密钥不写入 profile。上游仍维护登录令牌和加密保险库。
@@ -277,7 +277,7 @@ macOS 用 Keychain，Windows 用凭据管理器，Linux 用 Secret Service。AKB
 - `secret-tool` 在 `PATH` 里（Debian/Ubuntu 装 `libsecret-tools`，Fedora 装 `libsecret`）；
 - 一个已解锁的钥匙环（gnome-keyring、KWallet、KeePassXC 等都提供 Secret Service）。
 
-三者都满足时，Linux 和 macOS/Windows 一样走前台单发，会话恢复密钥存在钥匙环里。缺任意一个（典型是服务器、容器、SSH 无桌面会话）就回退到本地后台服务模式，此时 `service start/stop/status` 命令可用，会话密钥只在内存里，进程重启后需要重新解锁。
+三者都满足时，会话恢复密钥存在钥匙环里，和 macOS/Windows 行为一致。**缺任意一个（典型是服务器、容器、SSH 无桌面会话）时 AKB 会直接返回 `CREDENTIAL_STORE_UNAVAILABLE`**：既然没有常驻服务可以暂存会话密钥，它不会退回到把密钥写进 profile 这种更弱的做法。这类主机上每条保险库命令都需要先解锁，实际上不适合无人值守使用。
 
 ### 解锁提示
 
@@ -351,7 +351,7 @@ node apps/cli/scripts/agentkeybox-e2e.mjs
 
 本轮环境说明：验证机是内置 Administrator 账户且 UAC 关闭（`EnableLUA=0`），不存在当前用户的普通权限令牌，普通权限环境的验收仍待在有标准用户或开启 UAC 的机器上做。系统 `Temp` 的 ACL 被其他沙箱工具加入了额外的组（Modify 权限），AKB 的 `UNSAFE_DIRECTORY` 检查正确地拒绝了它；测试改用当前用户所有、DACL 干净的私有目录作为 `TEMP`。OpenSSL 用最小配置文件绕开本机配置里的 `keyid:nonss` 笔误。这两项都只影响测试环境，不改变产品检查。锁屏步骤本轮重试失败：验证机通过 RDP 接入，Win+L 锁定的是本地客户端而不是远程会话，脚本在 180 秒内没有观察到锁屏状态；这是测试环境限制，不是产品缺陷，锁屏门控沿用 2026-11-22 的实测记录。在 RDP 中重跑需要用 Ctrl+Alt+End → 锁定，或 `tsdiscon` 断开后重连。
 
-2026-11-26 Linux Secret Service 支持：Linux 在检测到 Secret Service（`secret-tool` 可用且有 D-Bus 会话）时改为前台单发，会话恢复密钥交给 Secret Service；没有 Secret Service 的 headless 主机回退到原有后台服务。同时修复一个 Linux 暴露出来的缺陷：`status` 的前台早退分支把 `not_applicable`（Linux 无桌面锁屏概念）当成锁屏，导致登录失败后状态错误地报 `locked` 而不是 `unauthenticated`；现在只有 `locked` 和 `unavailable` 会阻断。验证方式：Docker 里的 `node:24` + `dbus-launch` + `gnome-keyring-daemon` + `libsecret-tools`，跑真实 Vaultwarden 端到端。Linux 前台模式端到端：34 项全部通过，退出码 0（2026-11-26，Docker `node:24` + `dbus-launch` + `gnome-keyring-daemon` + `libsecret-tools`，真实 Vaultwarden）。这一轮同时修了三处只在 Linux 前台模式下才暴露的问题：`secret-tool` 没有 `--version`（用它探测会把前台误判成 headless）、TOTP 断言只看调用前后的秒数、跨 30 秒窗口时会误报（改成容忍窗口翻转），、e2e 里 `screen_state` 期望值写死为 `unlocked`（Linux 无桌面锁屏概念，应为 `not_applicable`），以及 `service stop` 的错误容忍仍写死 `darwin`——Linux 前台模式下本来就没有服务可停，却会把 `SERVICE_STOPPED` 当失败抛给调用方。
+2026-11-26 Linux Secret Service 支持：Linux 在检测到 Secret Service（`secret-tool` 可用且有 D-Bus 会话）时改为前台单发，会话恢复密钥交给 Secret Service。**随后移除了常驻后台服务：全平台统一前台单发，headless Linux 直接报 `CREDENTIAL_STORE_UNAVAILABLE`，不再有 `service` 命令。**同时修复一个 Linux 暴露出来的缺陷：`status` 的前台早退分支把 `not_applicable`（Linux 无桌面锁屏概念）当成锁屏，导致登录失败后状态错误地报 `locked` 而不是 `unauthenticated`；现在只有 `locked` 和 `unavailable` 会阻断。验证方式：Docker 里的 `node:24` + `dbus-launch` + `gnome-keyring-daemon` + `libsecret-tools`，跑真实 Vaultwarden 端到端。Linux 前台模式端到端：34 项全部通过，退出码 0（2026-11-26，Docker `node:24` + `dbus-launch` + `gnome-keyring-daemon` + `libsecret-tools`，真实 Vaultwarden）。这一轮同时修了三处只在 Linux 前台模式下才暴露的问题：`secret-tool` 没有 `--version`（用它探测会把前台误判成 headless）、TOTP 断言只看调用前后的秒数、跨 30 秒窗口时会误报（改成容忍窗口翻转），、e2e 里 `screen_state` 期望值写死为 `unlocked`（Linux 无桌面锁屏概念，应为 `not_applicable`），以及 `service stop` 的错误容忍仍写死 `darwin`——Linux 前台模式下本来就没有服务可停，却会把 `SERVICE_STOPPED` 当失败抛给调用方。
 
 在 Linux 上运行端到端时，如果脚本本身在容器里（没有现成的 Linux 主机时，这是在 Windows 上借 Docker Desktop 的办法），有两处和直接运行不同，都是实际踩过的：
 
@@ -432,7 +432,7 @@ node apps/cli/scripts/agentkeybox-e2e.mjs
 已有 profile 可保留服务器、登录状态和加密数据。先退出该 profile 的旧服务，再在已解锁的 Mac 上输入一次主密码完成绑定：
 
 ```bash
-./akb --profile phynews service stop
+
 ./akb --profile phynews auth unlock
 ./akb --profile phynews status --json
 ```

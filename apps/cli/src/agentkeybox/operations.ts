@@ -1,45 +1,25 @@
 import { AuditRecord, auditCommand, auditField, auditSelector, AuditSink } from "./audit";
-import { secretServiceAvailable } from "./linux-secret-service";
 import { runForegroundCommand } from "./one-shot";
 import { AkbError, SecretSpec, VAULT_ACCESS } from "./protocol";
 import { runWithSecrets, RunOptions, RunSinks } from "./run";
 import { requireActiveScreen, screenState } from "./screen";
-import { call, connect } from "./transport";
-
-/**
- * Windows and macOS run each command in the foreground. Linux does too when a Secret Service
- * holds the session key; a headless Linux host without one keeps the local session service.
- */
-export const foreground =
-  process.platform === "win32" ||
-  process.platform === "darwin" ||
-  (process.platform === "linux" && secretServiceAvailable());
 
 /** Perform one vault operation and return its data. Failures are thrown as AkbError. */
 export type Perform = (operation: string, args?: Record<string, string>) => Promise<unknown>;
 
 export function performer(profile: string): Perform {
   return async (operation, args = {}) => {
-    if (foreground && operation !== "stop") {
-      const data = await runForegroundCommand(profile, { operation, args });
-      if (VAULT_ACCESS.includes(operation)) {
-        requireActiveScreen(await screenState());
-      }
-      return data;
+    const data = await runForegroundCommand(profile, { operation, args });
+    if (VAULT_ACCESS.includes(operation)) {
+      requireActiveScreen(await screenState());
     }
-    const socket = await connect(profile, operation !== "stop");
-    const reply = await call(socket, { operation, args });
-    if (!reply.ok) {
-      throw new AkbError(reply.error.code, reply.error.message, reply.error.exit_code);
-    }
-    return reply.data;
+    return data;
   };
 }
 
 /**
- * Run operations one at a time. A foreground operation keeps the session key in this
- * process's environment while it works, so two at once in one process would take it from
- * each other. A long-lived server that handles calls side by side must serialize them.
+ * Run operations one at a time. An operation keeps the session key in this process's
+ * environment while it works, so two at once in one process would take it from each other.
  */
 export function serialized(perform: Perform): Perform {
   let tail: Promise<unknown> = Promise.resolve();

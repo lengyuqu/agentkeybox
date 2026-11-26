@@ -32,25 +32,23 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 const windows = process.platform === "win32";
-// Linux runs in the foreground only when a Secret Service holds the session key; a headless
-// container without one keeps the local session service. Mirror the product's own check.
+// Every platform runs each command in its own process; there is no resident service any more.
+// Linux still needs a Secret Service to keep a session between commands, so record whether
+// this host has one (the checks below that rely on a keyring are skipped without it).
 const secretTool = (() => {
   if (process.platform !== "linux") {
-    return false;
+    return true;
   }
   if (!process.env.DBUS_SESSION_BUS_ADDRESS) {
     return false;
   }
   try {
-    // secret-tool has no --version; it prints usage and exits non-zero. A resolvable
-    // executable is what matters here.
     execFileSync("which", ["secret-tool"], { stdio: "ignore" });
     return true;
   } catch {
     return false;
   }
 })();
-const foreground = windows || process.platform === "darwin" || secretTool;
 const helperName = windows ? "akb-credentials.exe" : "akb-keychain";
 let binary = process.env.AKB_TEST_BINARY && path.resolve(process.env.AKB_TEST_BINARY);
 const cli = fileURLToPath(new URL("../build-akb/akb.js", import.meta.url));
@@ -468,16 +466,14 @@ try {
   pass("source-integrated login (no bw process)");
   assert.equal((await akb(["auth", "status", "--json"])).json.data.status, "unlocked");
   pass("separate CLI calls restore the unlocked session");
-  if (foreground) {
-    const screenState = (await akb(["status", "--json"])).json.data.screen_state;
-    if (windows || process.platform === "darwin") {
-      assert.equal(screenState, "unlocked");
-      pass("CLI recognizes the active desktop session");
-    } else {
-      // Linux has no desktop-lock gate in this build; the Secret Service is the session store.
-      assert.equal(screenState, "not_applicable");
-      pass("CLI runs in the foreground on Linux with a Secret Service session store");
-    }
+  const screenState = (await akb(["status", "--json"])).json.data.screen_state;
+  if (windows || process.platform === "darwin") {
+    assert.equal(screenState, "unlocked");
+    pass("CLI recognizes the active desktop session");
+  } else {
+    // Linux has no desktop-lock gate in this build; the Secret Service is the session store.
+    assert.equal(screenState, "not_applicable");
+    pass("CLI runs in the foreground on Linux with a Secret Service session store");
   }
   // API key login: fetch the account's personal API key with the session token, then log in
   // again using it. The secret only ever travels over stdin.
@@ -1452,48 +1448,46 @@ try {
   );
   pass("lock, incorrect password, unlock and read again");
 
-  if (foreground) {
-    // The user's own limits end a session sooner than the desktop lock would.
-    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-    const readPassword = () =>
-      akb(["credential", "get", ref, "--field", "password", "--raw"], undefined, 0);
-    const readLocked = async () =>
-      (await akb(["credential", "get", ref, "--field", "password", "--json"], undefined, 4)).json
-        .error.code;
-    const unlock = () => akb(["auth", "unlock", "--password-stdin", "--json"], password);
+  // The user's own limits end a session sooner than the desktop lock would.
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const readPassword = () =>
+    akb(["credential", "get", ref, "--field", "password", "--raw"], undefined, 0);
+  const readLocked = async () =>
+    (await akb(["credential", "get", ref, "--field", "password", "--json"], undefined, 4)).json
+      .error.code;
+  const unlock = () => akb(["auth", "unlock", "--password-stdin", "--json"], password);
 
-    const idleSet = await akb(["session", "policy", "set", "--idle", "10s", "--json"]);
-    assert.equal(idleSet.json.data.policy.idle_ms, 10000);
-    assert.equal((await akb(["session", "policy", "show", "--json"])).json.data.idle_ms, 10000);
-    assert.equal((await readPassword()).stdout, secret, "Within the limit the session works");
-    // A command takes a few seconds to start and finish, so the limits leave generous room.
-    await pause(4000);
-    assert.equal((await readPassword()).stdout, secret, "Use keeps an idle session alive");
-    await pause(11_000);
-    assert.equal(await readLocked(), "VAULT_LOCKED", "An idle session ends");
-    assert.equal(
-      (await akb(["status", "--json"])).json.data.lock_reason,
-      "session_expired",
-      "Status says why",
-    );
-    await unlock();
-    assert.equal((await readPassword()).stdout, secret, "Unlocking starts a new session");
+  const idleSet = await akb(["session", "policy", "set", "--idle", "10s", "--json"]);
+  assert.equal(idleSet.json.data.policy.idle_ms, 10000);
+  assert.equal((await akb(["session", "policy", "show", "--json"])).json.data.idle_ms, 10000);
+  assert.equal((await readPassword()).stdout, secret, "Within the limit the session works");
+  // A command takes a few seconds to start and finish, so the limits leave generous room.
+  await pause(4000);
+  assert.equal((await readPassword()).stdout, secret, "Use keeps an idle session alive");
+  await pause(11_000);
+  assert.equal(await readLocked(), "VAULT_LOCKED", "An idle session ends");
+  assert.equal(
+    (await akb(["status", "--json"])).json.data.lock_reason,
+    "session_expired",
+    "Status says why",
+  );
+  await unlock();
+  assert.equal((await readPassword()).stdout, secret, "Unlocking starts a new session");
 
-    await akb(["session", "policy", "set", "--idle", "never", "--max", "12s", "--json"]);
-    await unlock();
-    assert.equal((await readPassword()).stdout, secret);
-    await pause(5000);
-    assert.equal((await readPassword()).stdout, secret, "Still inside the maximum lifetime");
-    await pause(5000);
-    assert.equal(await readLocked(), "VAULT_LOCKED", "The maximum lifetime ends it despite use");
+  await akb(["session", "policy", "set", "--idle", "never", "--max", "12s", "--json"]);
+  await unlock();
+  assert.equal((await readPassword()).stdout, secret);
+  await pause(5000);
+  assert.equal((await readPassword()).stdout, secret, "Still inside the maximum lifetime");
+  await pause(5000);
+  assert.equal(await readLocked(), "VAULT_LOCKED", "The maximum lifetime ends it despite use");
 
-    await akb(["session", "policy", "set", "--idle", "never", "--max", "never", "--json"]);
-    await unlock();
-    await pause(1000);
-    assert.equal((await readPassword()).stdout, secret, "With no limits the session stays");
-    await akb(["session", "policy", "set", "--json"], undefined, 2);
-    pass("session limits end an idle or old session on Windows and macOS");
-  }
+  await akb(["session", "policy", "set", "--idle", "never", "--max", "never", "--json"]);
+  await unlock();
+  await pause(1000);
+  assert.equal((await readPassword()).stdout, secret, "With no limits the session stays");
+  await akb(["session", "policy", "set", "--json"], undefined, 2);
+  pass("session limits end an idle or old session on Windows and macOS");
 
   const updated = randomBytes(24).toString("base64");
   const edit = await fixtureFetch(`${base}/api/ciphers/${item.id}`, {
@@ -1621,9 +1615,6 @@ try {
     (await akb(["--profile", "other", "status", "--json"])).json.data.status,
     "unauthenticated",
   );
-  if (!foreground) {
-    await akb(["--profile", "other", "service", "stop", "--json"]);
-  }
   pass("profile isolation");
 
   const snapshot = readFileSync(path.join(home, "profiles/default/bw/data.json"), "utf8");
@@ -1636,99 +1627,49 @@ try {
     // durations, nothing secret.
     // pending-passkey.json holds the id of the last passkey AKB created, so a failed
     // registration can be undone; it contains identifiers, never key material.
-    foreground
-      ? ["audit.log", "bw", "pending-passkey.json", "session-policy.json", "session-state.json"]
-      : ["audit.log", "bw"],
+    ["audit.log", "bw", "pending-passkey.json", "session-policy.json", "session-state.json"],
   );
   pass("no plaintext password, secret or session file persisted");
 
-  if (foreground) {
-    if (windows) {
-      const help = await exec(binary || process.execPath, binary ? ["--help"] : [cli, "--help"], {
-        env,
-        windowsHide: true,
-      });
-      assert.doesNotMatch(help.stdout, /^\s+service\b/m);
-    } else {
-      const dir = realpathSync(path.join(home, "profiles/default"));
-      const hash = createHash("sha256").update(dir).digest("hex").slice(0, 20);
-      assert.ok(!existsSync(path.join(tmpdir(), `akb-${process.getuid()}-${hash}`)));
-    }
-    const reads = await Promise.all(
-      Array.from({ length: 3 }, () =>
-        akb(["credential", "get", ref, "--field", "password", "--raw"]),
-      ),
+  const help = await exec(binary || process.execPath, binary ? ["--help"] : [cli, "--help"], {
+    env,
+    windowsHide: true,
+  });
+  assert.doesNotMatch(help.stdout, /^\s+service\b/m, "No service command is offered");
+  if (!windows) {
+    const dir = realpathSync(path.join(home, "profiles/default"));
+    const hash = createHash("sha256").update(dir).digest("hex").slice(0, 20);
+    assert.ok(!existsSync(path.join(tmpdir(), `akb-${process.getuid()}-${hash}`)));
+  }
+  const reads = await Promise.all(
+    Array.from({ length: 3 }, () =>
+      akb(["credential", "get", ref, "--field", "password", "--raw"]),
+    ),
+  );
+  assert.ok(reads.every(({ stdout }) => stdout === updated));
+  pass("parallel foreground calls restore from the OS credential store");
+  if (windows && process.env.AKB_TEST_SCREEN_LOCK === "1") {
+    console.log("Press Win+L now, wait ten seconds, then unlock Windows.");
+    await waitForWindowsScreen(4);
+    const locked = await akb(
+      ["--no-input", "credential", "get", ref, "--field", "password", "--json"],
+      undefined,
+      4,
     );
-    assert.ok(reads.every(({ stdout }) => stdout === updated));
-    pass("parallel foreground calls restore from the OS credential store");
-    if (windows && process.env.AKB_TEST_SCREEN_LOCK === "1") {
-      console.log("Press Win+L now, wait ten seconds, then unlock Windows.");
-      await waitForWindowsScreen(4);
-      const locked = await akb(
-        ["--no-input", "credential", "get", ref, "--field", "password", "--json"],
-        undefined,
-        4,
-      );
-      assert.equal(locked.json.error.code, "SCREEN_LOCKED");
-      await waitForWindowsScreen(0);
-      await akb(["--no-input", "sync", "--json"]);
-      const afterUnlock = await akb([
-        "--no-input",
-        "credential",
-        "get",
-        ref,
-        "--field",
-        "password",
-        "--raw",
-      ]);
-      assert.equal(afterUnlock.stdout, updated);
-      pass("Windows lock denies reads, and unlock restores sync and reads without a password");
-    }
-  } else {
-    await akb(["service", "stop", "--json"]);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.equal((await akb(["status", "--json"])).json.data.status, "locked");
-    await akb(["auth", "unlock", "--password-stdin", "--json"], password);
-    pass("service restart preserves login but drops unlock session");
-
-    await akb(["session", "policy", "set", "--idle", "never", "--max", "never", "--json"]);
-    assert.equal((await akb(["status", "--json"])).json.data.expires_at, null);
-    await akb(["service", "stop", "--json"]);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    env.AKB_IDLE_MS = "100";
-    env.AKB_MAX_MS = "100";
-    await akb(["auth", "unlock", "--password-stdin", "--json"], password);
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    assert.equal((await akb(["status", "--json"])).json.data.status, "unlocked");
-    assert.equal((await akb(["status", "--json"])).json.data.expires_at, null);
-    await akb(["auth", "lock", "--json"]);
-    assert.equal((await akb(["status", "--json"])).json.data.status, "locked");
-    pass("persistent never-lock policy overrides environment timeouts; manual lock still works");
-    // Remaining tests intentionally exercise environment defaults instead.
-    rmSync(path.join(home, "profiles/default/session-policy.json"));
-    for (const [label, idle, max] of [
-      ["idle", "1800", "60000"],
-      ["maximum", "60000", "1800"],
-    ]) {
-      await akb(["service", "stop", "--json"]);
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      env.AKB_IDLE_MS = idle;
-      env.AKB_MAX_MS = max;
-      await akb(["auth", "unlock", "--password-stdin", "--json"], password);
-      const deadline = Date.now() + 4500;
-      let status;
-      do {
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        status = (await akb(["status", "--json"])).json.data.status;
-      } while (status === "unlocked" && Date.now() < deadline);
-      assert.equal(status, "locked");
-      pass(`${label} timeout locks session; status polling does not renew it`);
-    }
-    await akb(["service", "stop", "--json"]);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    env.AKB_IDLE_MS = "300000";
-    env.AKB_MAX_MS = "3600000";
-    await akb(["auth", "unlock", "--password-stdin", "--json"], password);
+    assert.equal(locked.json.error.code, "SCREEN_LOCKED");
+    await waitForWindowsScreen(0);
+    await akb(["--no-input", "sync", "--json"]);
+    const afterUnlock = await akb([
+      "--no-input",
+      "credential",
+      "get",
+      ref,
+      "--field",
+      "password",
+      "--raw",
+    ]);
+    assert.equal(afterUnlock.stdout, updated);
+    pass("Windows lock denies reads, and unlock restores sync and reads without a password");
   }
   execFileSync("docker", ["stop", name], { stdio: "pipe" });
   assert.equal(
@@ -1745,12 +1686,7 @@ try {
     `${count} integration checks passed; all secrets were randomly generated and not printed.`,
   );
 } finally {
-  if (foreground) {
-    await akb(["auth", "logout", "--json"]).catch(() => {});
-  } else {
-    await akb(["service", "stop", "--json"]).catch(() => {});
-    await akb(["--profile", "other", "service", "stop", "--json"]).catch(() => {});
-  }
+  await akb(["auth", "logout", "--json"]).catch(() => {});
   try {
     await exec("docker", ["rm", "-f", name]);
   } catch {}

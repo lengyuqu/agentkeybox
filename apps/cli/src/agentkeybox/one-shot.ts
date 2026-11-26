@@ -8,6 +8,7 @@ import type { ServiceContainer } from "../service-container/service-container";
 import { fileAudit } from "./audit";
 import { runNativeHelper } from "./native-helper";
 import { loadPolicy, noSessionLimits } from "./policy";
+import { profileDirectory } from "./profile";
 import { AkbError, Request, VAULT_ACCESS } from "./protocol";
 import { requireActiveScreen, screenState } from "./screen";
 import {
@@ -18,7 +19,6 @@ import {
 } from "./session-state";
 import { isSessionKey, storedSession } from "./session-store";
 import { loadUnlockHook } from "./unlock-hook";
-import { profileDirectory } from "./transport";
 
 async function windowsProfileDirectory(dir: string): Promise<string> {
   const profiles = dirname(dir);
@@ -44,15 +44,12 @@ async function windowsProfileDirectory(dir: string): Promise<string> {
   return realpathSync.native(dir);
 }
 
-/** Run one command without a socket or a resident session process. */
+/** Run one command in this process: no socket, no resident service. */
 export async function runForegroundCommand(profile: string, request: Request): Promise<unknown> {
   delete process.env.BW_SESSION;
   const initialScreen = await screenState();
   const operation = request.operation;
-  if (
-    operation === "status" &&
-    (initialScreen === "locked" || initialScreen === "unavailable")
-  ) {
+  if (operation === "status" && (initialScreen === "locked" || initialScreen === "unavailable")) {
     return {
       status: "locked",
       screen_state: initialScreen,
@@ -67,8 +64,8 @@ export async function runForegroundCommand(profile: string, request: Request): P
   const profileDir = profileDirectory(profile);
   const dir = windows ? await windowsProfileDirectory(profileDir) : profileDir;
 
-  // Lowdb stores the whole profile in one file. Use the same lock as older AKB
-  // services so parallel commands cannot overwrite each other or race a migration.
+  // Lowdb stores the whole profile in one file. Lock it so parallel commands cannot
+  // overwrite each other or race a migration.
   let release: () => Promise<void>;
   try {
     release = await lockfile.lock(dir, {
@@ -78,11 +75,7 @@ export async function runForegroundCommand(profile: string, request: Request): P
       retries: { retries: 300, minTimeout: 100, maxTimeout: 100 },
     });
   } catch {
-    throw new AkbError(
-      "PROFILE_BUSY",
-      "Another AKB command or an older background service owns this profile.",
-      8,
-    );
+    throw new AkbError("PROFILE_BUSY", "Another AKB command owns this profile.", 8);
   }
 
   let services: ServiceContainer | undefined;

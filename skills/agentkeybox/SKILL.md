@@ -26,11 +26,11 @@ AgentKeybox 是面向 agent 的 Vaultwarden 客户端，基于本仓库 `apps/cl
 
 `akb` 不在任何 shell 的 PATH 中（bash 与 PowerShell 均已核实）。按 shell 选择调用方式，均从仓库根目录执行：
 
-| shell | 调用形式 | 说明 |
-| --- | --- | --- |
-| bash / git-bash | `./akb --profile <name> ...` | 根目录 `akb` 是 node 启动器 |
-| PowerShell | `node apps/cli/build-akb/akb.js --profile <name> ...` | 避免直接执行 shebang 脚本 |
-| 任一（构建产物） | `node apps/cli/build-akb/akb.js ...` | 通用、最稳妥 |
+| shell            | 调用形式                                              | 说明                        |
+| ---------------- | ----------------------------------------------------- | --------------------------- |
+| bash / git-bash  | `./akb --profile <name> ...`                          | 根目录 `akb` 是 node 启动器 |
+| PowerShell       | `node apps/cli/build-akb/akb.js --profile <name> ...` | 避免直接执行 shebang 脚本   |
+| 任一（构建产物） | `node apps/cli/build-akb/akb.js ...`                  | 通用、最稳妥                |
 
 前置条件：`apps/cli/build-akb/akb.js` 存在。若无，先构建：
 
@@ -132,7 +132,17 @@ printf '%s' "$NEW" | ./akb --profile home item set ref:github/ci --field passwor
 ./akb --profile home session policy set --idle never --max never
 ```
 
-到期后下一条命令返回 `VAULT_LOCKED`，`status` 的 `lock_reason` 为 `session_expired`。设置立即生效，无需重启。设上限前已解锁的会话视为已到期，需重新解锁。
+到期后下一条命令返回 `VAULT_LOCKED`，`status` 的 `lock_reason` 为 `session_expired`。设置立即生效，无需重启（AKB 没有常驻服务）。设上限前已解锁的会话视为已到期，需重新解锁。
+
+撞到锁时想提醒人，可以配置一条通知命令（由用户配置，agent 不要自行改动）：
+
+```bash
+./akb --profile home session unlock-hook set 'notify-send "AgentKeybox" "Unlock needed"'
+./akb --profile home session unlock-hook show
+./akb --profile home session unlock-hook clear
+```
+
+命令不经过 shell，也不接收参数和凭据。
 
 ### 7. MCP 模式
 
@@ -142,7 +152,7 @@ printf '%s' "$NEW" | ./akb --profile home item set ref:github/ci --field passwor
 { "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["mcp"] } } }
 ```
 
-工具：`akb_status`、`akb_find`、`akb_show`、`akb_run`、`akb_passkey_assert`、`akb_passkey_create`、`akb_create`、`akb_rotate`、`akb_restore`、`akb_delete`。没有任何工具返回字段值；`--read-only` 只提供前五个中的只读集。写入工具忽略传入的 `password` 之类字段。
+工具：`akb_status`、`akb_find`、`akb_show`、`akb_run`、`akb_passkey_assert`、`akb_passkey_create`、`akb_passkey_discard`、`akb_create`、`akb_rotate`、`akb_restore`、`akb_delete`。没有任何工具返回字段值；`--read-only` 只提供前五个中的只读集。写入工具忽略传入的 `password` 之类字段。
 
 ## 审计
 

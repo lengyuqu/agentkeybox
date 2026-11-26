@@ -1,14 +1,14 @@
 import { runForegroundCommand } from "./one-shot";
+import { profileDirectory } from "./profile";
 import { screenState } from "./screen";
 import { storedSession } from "./session-store";
-import { profileDirectory } from "./transport";
 
 jest.mock("./session-store");
 jest.mock("./screen", () => ({
   ...jest.requireActual("./screen"),
   screenState: jest.fn(),
 }));
-jest.mock("./transport", () => ({ profileDirectory: jest.fn() }));
+jest.mock("./profile", () => ({ profileDirectory: jest.fn() }));
 
 it.each([
   ["locked", "SCREEN_LOCKED"],

@@ -7,8 +7,8 @@ import { AkbError } from "./protocol";
  * Linux keeps the session key in the Secret Service (gnome-keyring, KWallet, KeePassXC and
  * others speak it), the counterpart of the macOS Keychain and the Windows Credential Manager.
  * The `secret-tool` command from libsecret is the stable way to reach it without linking a
- * native library into the CLI. Headless servers have no Secret Service; they keep using the
- * local session service instead.
+ * native library into the CLI. Headless hosts have no Secret Service, so they cannot keep a
+ * session between commands at all; AKB reports that instead of weakening the store.
  */
 
 const SERVICE = "dev.agentkeybox.session.v1";
@@ -19,7 +19,7 @@ export function secretServiceAvailable(): boolean {
     return false;
   }
   // The keyring is reached over the session bus. Without an address there is no bus to use,
-  // and a headless host should keep the local session service.
+  // which is the normal situation on a headless host.
   if (!process.env.DBUS_SESSION_BUS_ADDRESS) {
     return false;
   }

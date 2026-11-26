@@ -1,6 +1,7 @@
-import { filter, firstValueFrom, timeout } from "rxjs";
 
 import { spawn } from "node:child_process";
+
+import { filter, firstValueFrom, timeout } from "rxjs";
 
 import { AuthenticationStatus } from "@bitwarden/common/auth/enums/authentication-status";
 import { Fido2AlgorithmIdentifier } from "@bitwarden/common/platform/abstractions/fido2/fido2-authenticator.service.abstraction";
@@ -31,13 +32,12 @@ import {
   PasskeyRequest,
   registrationReply,
 } from "./passkey";
-import { deadline, defaultPolicy, SessionPolicy } from "./policy";
 import {
   clearPendingPasskey,
   loadPendingPasskey,
   savePendingPasskey,
 } from "./pending-passkey";
-import { claimUnlockHook, UnlockHook } from "./unlock-hook";
+import { deadline, defaultPolicy, SessionPolicy } from "./policy";
 import {
   AkbError,
   credentialValue,
@@ -54,6 +54,7 @@ import {
   VAULT_WRITES,
 } from "./protocol";
 import { requireActiveScreen, screenState } from "./screen";
+import { claimUnlockHook, UnlockHook } from "./unlock-hook";
 import {
   applyField,
   applySshKey,

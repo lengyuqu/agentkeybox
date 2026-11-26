@@ -5,14 +5,12 @@ import * as inquirer from "inquirer";
 
 import { fileAudit } from "./audit";
 import { serveMcp } from "./mcp";
-import { foreground, performer, runCommand, serialized } from "./operations";
+import { performer, runCommand, serialized } from "./operations";
 import { loadPolicy, noSessionLimits, parseDuration, savePolicy } from "./policy";
+import { profileDirectory } from "./profile";
 import { AkbError, failure, parseSecretSpecs, Reply } from "./protocol";
 import { requireActiveScreen, screenState } from "./screen";
-import { call, connect, locations, profileDirectory, serve } from "./transport";
 import { clearUnlockHook, loadUnlockHook, parseHookCommand, saveUnlockHook } from "./unlock-hook";
-
-const windows = process.platform === "win32";
 
 const program = new Command("akb")
   .description("AgentKeybox: source-based Bitwarden client for Vaultwarden (MVP)")
@@ -44,9 +42,7 @@ async function send(operation: string, args: Record<string, string> = {}, raw = 
 }
 
 async function password(fromStdin: boolean): Promise<string> {
-  if (foreground) {
-    requireActiveScreen(await screenState());
-  }
+  requireActiveScreen(await screenState());
   if (fromStdin) {
     let value = "";
     for await (const chunk of process.stdin) {
@@ -245,7 +241,7 @@ program
       perform,
       readOnly: options.readOnly === true,
       version: "0.1.1",
-      // Standard output belongs to the protocol, and a service has no input to pass on.
+      // Standard output belongs to the protocol, so a command run over MCP gets no stdin.
       run: (command, specs, sinks, timeoutMs) =>
         runCommand(perform, audit, () => {}, command, specs, sinks, {
           stdin: "ignore",
@@ -375,19 +371,14 @@ const policy = program
   .command("policy")
   .description("Persistent per-profile auto-lock policy");
 policy.command("show").action(async () => {
-  if (foreground) {
-    print({
-      schema_version: 1,
-      ok: true,
-      data: {
-        ...loadPolicy(profileDirectory(program.opts().profile), noSessionLimits),
-        screen_state: await screenState(),
-      },
-    });
-    return;
-  }
-  const { dir } = locations(program.opts().profile);
-  print({ schema_version: 1, ok: true, data: loadPolicy(dir) });
+  print({
+    schema_version: 1,
+    ok: true,
+    data: {
+      ...loadPolicy(profileDirectory(program.opts().profile), noSessionLimits),
+      screen_state: await screenState(),
+    },
+  });
 });
 policy
   .command("set")
@@ -397,24 +388,10 @@ policy
     if (!options.idle && !options.max) {
       throw new AkbError("INPUT_REQUIRED", "Specify --idle and/or --max.", 2);
     }
-    if (foreground) {
-      // Each command reads this file, so there is no service to restart. The desktop lock
-      // still ends access; these limits end it sooner.
-      const dir = profileDirectory(program.opts().profile);
-      const value = loadPolicy(dir, noSessionLimits);
-      if (options.idle) {
-        value.idle_ms = parseDuration(options.idle);
-      }
-      if (options.max) {
-        value.max_ms = parseDuration(options.max);
-      }
-      savePolicy(dir, value);
-      print({ schema_version: 1, ok: true, data: { policy: value, applied: true } });
-      return;
-    }
-    const profile = program.opts().profile;
-    const { dir } = locations(profile);
-    const value = loadPolicy(dir);
+    // Each command reads this file, so it applies to the next command with nothing to
+    // restart. The desktop lock still ends access; these limits end it sooner.
+    const dir = profileDirectory(program.opts().profile);
+    const value = loadPolicy(dir, noSessionLimits);
     if (options.idle) {
       value.idle_ms = parseDuration(options.idle);
     }
@@ -422,35 +399,12 @@ policy
       value.max_ms = parseDuration(options.max);
     }
     savePolicy(dir, value);
-    const socket = await connect(profile);
-    const reply = await call(socket, { operation: "status" });
-    if (!reply.ok) {
-      print(reply);
-      return;
-    }
-    const applied =
-      JSON.stringify((reply.data as { session_policy?: unknown }).session_policy) ===
-      JSON.stringify(value);
-    print({
-      schema_version: 1,
-      ok: true,
-      data: {
-        policy: value,
-        applied,
-        restart_required: !applied,
-        message: applied
-          ? "Policy saved and applied to the running service."
-          : "Policy saved. Old service requires one restart and unlock; current session was preserved.",
-      },
-    });
+    print({ schema_version: 1, ok: true, data: { policy: value, applied: true } });
   });
 const unlockHook = policy
   .command("unlock-hook")
   .description("Command to run when a command finds the vault locked");
-const hookDirectory = () => {
-  const profile = program.opts().profile;
-  return foreground ? profileDirectory(profile) : locations(profile).dir;
-};
+const hookDirectory = () => profileDirectory(program.opts().profile);
 unlockHook.command("show").action(async () => {
   print({ schema_version: 1, ok: true, data: loadUnlockHook(hookDirectory()) });
 });
@@ -481,40 +435,6 @@ unlockHook
     clearUnlockHook(hookDirectory());
     print({ schema_version: 1, ok: true, data: { removed: true } });
   });
-if (!windows) {
-  const service = program
-    .command("service")
-    .description(
-      foreground
-        ? "Stop an older AKB background service"
-        : "Local session process (Linux without a Secret Service)",
-    );
-  if (!foreground) {
-    service.command("start").action(() => send("status"));
-    service.command("status").action(async () => {
-      const socket = await connect(program.opts().profile, false);
-      print(await call(socket, { operation: "status" }));
-    });
-    service
-      .command("serve")
-      .description("Run the session service in the foreground")
-      .action(() => serve(program.opts().profile));
-  }
-  service.command("stop").action(async () => {
-    try {
-      await send("stop");
-    } catch (error) {
-      // In foreground mode there is no service to stop; on macOS this is the normal path
-      // (it only cleans up an older background service), and on Linux with a Secret Service
-      // the same holds. Report success rather than an error the caller cannot act on.
-      if (!foreground || !(error instanceof AkbError) || error.code !== "SERVICE_STOPPED") {
-        throw error;
-      }
-      print({ schema_version: 1, ok: true, data: { status: "stopped" } });
-    }
-  });
-}
-
 void program.parseAsync().catch((error: unknown) => {
   if (error instanceof CommanderError) {
     process.exitCode = error.exitCode;
@@ -523,9 +443,5 @@ void program.parseAsync().catch((error: unknown) => {
     }
   } else {
     print(failure(error));
-  }
-  // A startup failure may leave upstream timers alive; release the profile on exit.
-  if (process.argv.includes("service") && process.argv.includes("serve")) {
-    process.exit(process.exitCode || 1);
   }
 });
