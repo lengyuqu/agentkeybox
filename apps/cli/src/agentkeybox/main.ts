@@ -366,10 +366,8 @@ item
   .command("delete <ref>")
   .description("Move a login to the vault's trash, where it can be restored. Needs an exact ref.")
   .action((ref: string) => send("delete", { ref }));
-const policy = program
-  .command("session")
-  .command("policy")
-  .description("Persistent per-profile auto-lock policy");
+const session = program.command("session").description("Unlock session controls");
+const policy = session.command("policy").description("Persistent per-profile auto-lock policy");
 policy.command("show").action(async () => {
   print({
     schema_version: 1,
@@ -401,7 +399,7 @@ policy
     savePolicy(dir, value);
     print({ schema_version: 1, ok: true, data: { policy: value, applied: true } });
   });
-const unlockHook = policy
+const unlockHook = session
   .command("unlock-hook")
   .description("Command to run when a command finds the vault locked");
 const hookDirectory = () => profileDirectory(program.opts().profile);
