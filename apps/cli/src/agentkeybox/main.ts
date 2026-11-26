@@ -10,12 +10,7 @@ import { loadPolicy, noSessionLimits, parseDuration, savePolicy } from "./policy
 import { AkbError, failure, parseSecretSpecs, Reply } from "./protocol";
 import { requireActiveScreen, screenState } from "./screen";
 import { call, connect, locations, profileDirectory, serve } from "./transport";
-import {
-  clearUnlockHook,
-  loadUnlockHook,
-  parseHookCommand,
-  saveUnlockHook,
-} from "./unlock-hook";
+import { clearUnlockHook, loadUnlockHook, parseHookCommand, saveUnlockHook } from "./unlock-hook";
 
 const windows = process.platform === "win32";
 
@@ -509,11 +504,10 @@ if (!windows) {
     try {
       await send("stop");
     } catch (error) {
-      if (
-        process.platform !== "darwin" ||
-        !(error instanceof AkbError) ||
-        error.code !== "SERVICE_STOPPED"
-      ) {
+      // In foreground mode there is no service to stop; on macOS this is the normal path
+      // (it only cleans up an older background service), and on Linux with a Secret Service
+      // the same holds. Report success rather than an error the caller cannot act on.
+      if (!foreground || !(error instanceof AkbError) || error.code !== "SERVICE_STOPPED") {
         throw error;
       }
       print({ schema_version: 1, ok: true, data: { status: "stopped" } });
