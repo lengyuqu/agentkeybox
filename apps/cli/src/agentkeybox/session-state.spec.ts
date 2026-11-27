@@ -99,3 +99,18 @@ describe("sessionExpired", () => {
     expect(sessionExpired(dir, { idle_ms: null, max_ms: MINUTE }, T0)).toBe(true);
   });
 });
+
+describe("expired sessions never look like a locked logged-out account", () => {
+  it("reports no expiry when there is no session state file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "akb-state-"));
+    // A limit is configured, but nothing was ever unlocked, so nothing can have expired.
+    expect(sessionExpired(dir, { idle_ms: 1000, max_ms: null })).toBe(true);
+    expect(loadSessionState(dir)).toBeUndefined();
+  });
+
+  it("treats a session without a start time as expired, as before", () => {
+    const dir = mkdtempSync(join(tmpdir(), "akb-state-"));
+    startSessionState(dir);
+    expect(sessionExpired(dir, { idle_ms: 1, max_ms: null }, Date.now() + 10)).toBe(true);
+  });
+});

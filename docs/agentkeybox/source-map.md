@@ -27,7 +27,7 @@
 - `main.ts`：Commander 命令入口、隐藏输入、标准输出约定。
 - `one-shot.ts`、`session-store.ts`：macOS 和 Windows 复用前台执行、按 profile 串行、系统凭据恢复的流程。
 - `keychain.swift`、`windows-credentials.c`：系统凭据读写，Windows 助手也检查交互桌面和 profile 权限。
-- `transport.ts`：共享 profile 路径与 Linux 后台服务，macOS 仅保留停止旧服务的入口。
+- `profile.ts`：解析并校验 profile 私有目录。全平台每个命令都在本进程内直接打开它，没有常驻服务，也没有本地套接字（原 `transport.ts` 已删除）。
 - `backend.ts`：认证/锁定状态、超时策略、同步、条目读取，以及写入、删除、恢复、通行密钥各操作。
 - `protocol.ts`：稳定响应、错误码、精确引用、字段映射和 `run` 的密钥规格解析。
 - `write.ts`：新建登录和改字段的参数校验、请求构造、冲突和失败的分类。

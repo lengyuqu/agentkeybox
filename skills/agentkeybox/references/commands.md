@@ -8,22 +8,22 @@
 
 ## 认证与配置
 
-| 命令 | 参数 | 说明 |
-| --- | --- | --- |
-| `config server <url>` | — | 设置服务器，必须 HTTPS（含本地测试）；私有 CA 用 `NODE_EXTRA_CA_CERTS` |
-| `auth login` | `--email <email>` `--password-stdin` `--method <number>` `--code <code>` | 交互模式在终端隐藏读主密码；`--password-stdin` 供自动化；2FA 仅普通密码账户经过真实验证 |
-| `auth unlock` | `--password-stdin` | 恢复本地会话；锁屏后由人执行，agent 不索要主密码 |
-| `auth lock` / `auth logout` | — | 移除已保存的会话密钥 |
-| `auth status` | — | 查看登录/解锁状态 |
-| `status` | — | 完整状态，含 `lock_reason`、`screen_state` |
-| `sync` | — | 在线同步；读取操作自动同步，同步失败不返回缓存凭据 |
+| 命令                        | 参数                                                                     | 说明                                                                                    |
+| --------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `config server <url>`       | —                                                                        | 设置服务器，必须 HTTPS（含本地测试）；私有 CA 用 `NODE_EXTRA_CA_CERTS`                  |
+| `auth login`                | `--email <email>` `--password-stdin` `--method <number>` `--code <code>` | 交互模式在终端隐藏读主密码；`--password-stdin` 供自动化；2FA 仅普通密码账户经过真实验证 |
+| `auth unlock`               | `--password-stdin`                                                       | 恢复本地会话；锁屏后由人执行，agent 不索要主密码                                        |
+| `auth lock` / `auth logout` | —                                                                        | 移除已保存的会话密钥                                                                    |
+| `auth status`               | —                                                                        | 查看登录/解锁状态                                                                       |
+| `status`                    | —                                                                        | 完整状态，含 `lock_reason`、`screen_state`                                              |
+| `sync`                      | —                                                                        | 在线同步；读取操作自动同步，同步失败不返回缓存凭据                                      |
 
 ## 发现（不返回字段值）
 
-| 命令 | 参数 | 说明 |
-| --- | --- | --- |
-| `account list` | `--search <text>` `--url <url>` `--trashed` | 只返回元数据。`--search` 匹配名称/引用/用户名；`--url` 用保险库域名规则匹配；`--trashed` 列回收站（不能与 `--url` 同用） |
-| `account show <ref>` | — | 描述字段与域名、passkey rp id、`credential_fields`，不含值 |
+| 命令                 | 参数                                        | 说明                                                                                                                     |
+| -------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `account list`       | `--search <text>` `--url <url>` `--trashed` | 只返回元数据。`--search` 匹配名称/引用/用户名；`--url` 用保险库域名规则匹配；`--trashed` 列回收站（不能与 `--url` 同用） |
+| `account show <ref>` | —                                           | 描述字段与域名、passkey rp id、`credential_fields`，不含值                                                               |
 
 引用格式：`id:<UUID>` 或 `ref:<精确名称>`。`ref` 对应 `agentkeybox.ref` 自定义字段；重复引用报 `AMBIGUOUS_MATCH`，用 `id:` 消歧。名称片段/裸词报 `INVALID_REFERENCE`。
 
@@ -50,18 +50,18 @@
 
 ### `item create`
 
-| 参数 | 说明 |
-| --- | --- |
-| `--name <name>` | 条目名称 |
-| `--ref <name>` | 引用名，可带/不带 `ref:` 前缀；重复报 `REF_EXISTS` |
-| `--type <login\|ssh>` | 默认 `login` |
-| `--username <username>` | 用户名 |
-| `--url <url>` | 可重复；裸域名按 `https://` 处理 |
-| `--password-stdin` | 从 stdin 读密码 |
-| `--generate-password` | 生成并保存，不显示 |
-| `--length <number>` | 生成密码长度 8–128，默认 24 |
-| `--private-key-stdin` | ssh 类型：从 stdin 读未加密 OpenSSH / PKCS8 私钥（ed25519 或 RSA） |
-| `--generate-key` | ssh 类型：生成 Ed25519 密钥对并保存，不显示 |
+| 参数                    | 说明                                                               |
+| ----------------------- | ------------------------------------------------------------------ |
+| `--name <name>`         | 条目名称                                                           |
+| `--ref <name>`          | 引用名，可带/不带 `ref:` 前缀；重复报 `REF_EXISTS`                 |
+| `--type <login\|ssh>`   | 默认 `login`                                                       |
+| `--username <username>` | 用户名                                                             |
+| `--url <url>`           | 可重复；裸域名按 `https://` 处理                                   |
+| `--password-stdin`      | 从 stdin 读密码                                                    |
+| `--generate-password`   | 生成并保存，不显示                                                 |
+| `--length <number>`     | 生成密码长度 8–128，默认 24                                        |
+| `--private-key-stdin`   | ssh 类型：从 stdin 读未加密 OpenSSH / PKCS8 私钥（ed25519 或 RSA） |
+| `--generate-key`        | ssh 类型：生成 Ed25519 密钥对并保存，不显示                        |
 
 ### `item set <ref>`
 
@@ -77,11 +77,11 @@
 
 ## 通行密钥
 
-| 命令 | 参数 |
-| --- | --- |
-| `passkey assert <ref>` | `--origin <url>` `--challenge <base64url>` |
+| 命令                   | 参数                                                                                                                             |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `passkey assert <ref>` | `--origin <url>` `--challenge <base64url>`                                                                                       |
 | `passkey create <ref>` | `--origin` `--challenge` `--user-id <base64url>` `--user-name <name>`，可选 `--display-name` `--rp-id <host>` `--rp-name <name>` |
-| `passkey discard` | —（注册失败后撤销刚创建的那一个 passkey） |
+| `passkey discard`      | —（注册失败后撤销刚创建的那一个 passkey）                                                                                        |
 
 - `--origin` 必须 https（本地开发允许 `http://localhost`），丢弃路径与参数。
 - `assert` 输出 `credential_id` / `client_data_json` / `authenticator_data` / `signature` / `user_handle`（base64url）、`rp_id`。只用第一个 passkey。
@@ -90,15 +90,15 @@
 
 ## 会话策略
 
-| 命令 | 参数 |
-| --- | --- |
-| `session policy show` | — |
-| `session policy set` | `--idle <duration>` `--max <duration>`，值如 `30m`、`12h` 或 `never` |
-| `session unlock-hook show` | — |
+| 命令                                | 参数                                                                           |
+| ----------------------------------- | ------------------------------------------------------------------------------ |
+| `session policy show`               | —                                                                              |
+| `session policy set`                | `--idle <duration>` `--max <duration>`，值如 `30m`、`12h` 或 `never`           |
+| `session unlock-hook show`          | —                                                                              |
 | `session unlock-hook set <command>` | `--min-interval <duration>` `--disabled`（撞锁时执行的通知命令，不经过 shell） |
-| `session unlock-hook clear` | — |
+| `session unlock-hook clear`         | —                                                                              |
 
-`--idle` 最后使用后空闲时间，`--max` 解锁总时长，先到者为准。立即对之后每条命令生效。到期后下一条命令 `VAULT_LOCKED`，`status.lock_reason = session_expired`。设上限前已解锁的会话视为过期，需重新解锁。策略存 `session-policy.json`，时间戳存 `session-state.json`，均不含密钥。Linux 另可用 `AKB_IDLE_MS` / `AKB_MAX_MS`。
+`--idle` 最后使用后空闲时间，`--max` 解锁总时长，先到者为准。立即对之后每条命令生效。到期后下一条命令 `VAULT_LOCKED`，`status.lock_reason = session_expired`。设上限前已解锁的会话视为过期，需重新解锁。策略存 `session-policy.json`，时间戳存 `session-state.json`，均不含密钥。
 
 ## MCP
 

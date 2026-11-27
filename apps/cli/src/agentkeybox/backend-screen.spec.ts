@@ -63,3 +63,22 @@ describe("screen-locked vault requests", () => {
     });
   });
 });
+
+describe("session policy reporting", () => {
+  it("reports the policy that was set, not the constructor defaults", async () => {
+    const { backend } = fixture();
+    backend.setPolicy({ idle_ms: 1_800_000, max_ms: 43_200_000 });
+    await expect(backend.dispatch({ operation: "status" })).resolves.toMatchObject({
+      session_policy: { idle_ms: 1_800_000, max_ms: 43_200_000 },
+    });
+  });
+
+  it("reports no limits when none are configured", async () => {
+    const { backend } = fixture();
+    backend.setPolicy({ idle_ms: null, max_ms: null });
+    await expect(backend.dispatch({ operation: "status" })).resolves.toMatchObject({
+      session_policy: { idle_ms: null, max_ms: null },
+      expires_at: null,
+    });
+  });
+});

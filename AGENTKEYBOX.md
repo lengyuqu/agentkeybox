@@ -321,8 +321,9 @@ printf '%s' "$CLIENT_SECRET" | ./akb --profile home auth login \
 - API Key 登录不接受二次验证码；账户要求 2FA 时需要在服务端或官方客户端处理。
 - 上游只支持**个人** API Key（`client_id` 以 `user.` 开头）；组织 API Key 会返回 `LOGIN_FAILED`。
 - SSO 登录没有接入：它依赖本地浏览器打开授权页、并在 `localhost:8065-8070` 上等回调，agent 场景用不了，需要人交互。上游代码在 GPL 部分，理论上可以接，但不在这次范围内。
-- 登录成功后仍需要 `auth unlock` 吗？不需要：API Key 登录本身会解密保险库，成功后会话直接可用（和主密码登录一致），后续命令仍受锁屏门控和会话上限约束。
-- 读取错误不透传上游 payload；`audit.log` 只记录引用，不含凭据（见“审计日志”）；API Key/SSO、生物识别、用通行密钥登录保险库本身、彻底清除条目和完整 profile 管理尚未实现。
+- **登录成功后还需要 `auth unlock`。** 个人 API Key 完成的是**认证**（account 已登录、能同步），但不会解密用户密钥，所以保险库停在 `locked`。这是上游行为：只有 Key Connector 账户会在登录时顺带解锁。之后仍需用主密码 `auth unlock` 才能读取条目。
+- **验证状态：** 2026-11-27 用真实 Vaultwarden 的 `/api/accounts/api-key` 端点跑通：该端点要求请求体带 `masterPasswordHash`（上游 `SecretVerificationRequest`），且只返回 `{apiKey}`，`client_id` 要按 `user.<userId>` 自己拼——端到端脚本原先这两处都不对，已修正。确认登录后状态为 `locked` 而非 `unlocked`，与上面的说明一致。
+- 读取错误不透传上游 payload；`audit.log` 只记录引用，不含凭据（见“审计日志”）；SSO、生物识别、用通行密钥登录保险库本身、彻底清除条目和完整 profile 管理尚未实现（API Key 登录已实现，见上）。
 
 ## 验证
 
@@ -336,7 +337,7 @@ node apps/cli/scripts/agentkeybox-e2e.mjs
 
 `policy.spec` 的 POSIX 文件权限位断言（期望 0600）只在 POSIX 平台执行：Windows 报告 0666，私有访问由 profile 目录的 DACL 检查保证，该断言在 Windows 上跳过。2026-11-23 在 Windows 上 167 项单元测试全部通过，类型检查无错误。
 
-集成脚本启动仅绑定 loopback 的临时 Vaultwarden Docker 容器，使用固定镜像 digest、随机生成账户和凭据，并在结束后清理测试目录与容器。它不会使用用户已有仓库。测试中的独立加密代码只生成测试夹具，不进入产品构建。目前共 33 项检查，覆盖登录和会话、读取、`run`、按网址查找、TOTP、新建与修改、SSH 密钥的生成与导入及轮换、删除与恢复、MCP、通行密钥的签名与新建、审计日志、会话时长限制，以及断网时不返回缓存凭据。
+集成脚本启动仅绑定 loopback 的临时 Vaultwarden Docker 容器，使用固定镜像 digest、随机生成账户和凭据，并在结束后清理测试目录与容器。它不会使用用户已有仓库。测试中的独立加密代码只生成测试夹具，不进入产品构建。目前共 34 项检查（脚本里有 36 处 `pass()`，其中 2 处是平台二选一和 API Key 分支），覆盖登录和会话、API Key 登录、读取、`run`、按网址查找、TOTP、新建与修改、SSH 密钥的生成与导入及轮换、删除与恢复、MCP、通行密钥的签名与新建、审计日志、会话时长限制，以及断网时不返回缓存凭据。
 
 在 Windows 上运行端到端的前提，都是实际踩过的：
 
@@ -357,6 +358,8 @@ node apps/cli/scripts/agentkeybox-e2e.mjs
 2026-11-24 SSH 密钥写入支持：`item create --type ssh` 与 `item set --field private_key` 新增 SSH 密钥条目（上游 `CipherType.SshKey`）的写入。生成用上游 SDK 的 `generate_ssh_key`（Ed25519），导入用 `import_ssh_key`（未加密的 OpenSSH 或 PKCS8 私钥，ed25519 或 RSA），公钥和 SHA256 指纹由 SDK 派生。私钥与密码同规则：只走标准输入或由 AKB 生成，不回显；MCP 的 `akb_create`（`type: ssh`）和 `akb_rotate`（`field: private_key`）只支持生成，导入不开放给 MCP，因为那会让值经过 agent 的上下文。单元测试由 167 项增至 176 项全部通过，类型检查无错误；源码构建与独立版各 33 项端到端检查通过、退出码 0，新增的 3 项覆盖生成与导入不打印私钥、轮换与类型拒绝、`run` 注入多行私钥并整体打码，审计日志的“不含值”检查也加入了私钥。SDK 的 wasm SSH API 在 pkg 独立版里可用，无需打包改动。Linux 与 macOS 的端到端记录早于这 3 项检查，未重跑。
 
 本轮环境说明：验证机是内置 Administrator 账户且 UAC 关闭（`EnableLUA=0`），不存在当前用户的普通权限令牌，普通权限环境的验收仍待在有标准用户或开启 UAC 的机器上做。系统 `Temp` 的 ACL 被其他沙箱工具加入了额外的组（Modify 权限），AKB 的 `UNSAFE_DIRECTORY` 检查正确地拒绝了它；测试改用当前用户所有、DACL 干净的私有目录作为 `TEMP`。OpenSSL 用最小配置文件绕开本机配置里的 `keyid:nonss` 笔误。这两项都只影响测试环境，不改变产品检查。锁屏步骤本轮重试失败：验证机通过 RDP 接入，Win+L 锁定的是本地客户端而不是远程会话，脚本在 180 秒内没有观察到锁屏状态；这是测试环境限制，不是产品缺陷，锁屏门控沿用 2026-11-22 的实测记录。在 RDP 中重跑需要用 Ctrl+Alt+End → 锁定，或 `tsdiscon` 断开后重连。
+
+2026-11-27 文档全量校对（三个并行审计）同时发现两个代码缺陷，均已修复：① `status.session_policy` 永远报 `{idle_ms:null,max_ms:null}`——`Backend` 用 `null,null` 构造且 `setPolicy()` 全仓无调用方，与 `session policy show` 自相矛盾；现在前台命令在派发前用 `loadPolicy()` 设置真实策略。② 未登录账户的 `status` 会报 `lock_reason: "session_expired"`——`sessionExpired()` 在无会话状态文件时返回 true，但从未登录过并没有会话可过期；现在只在状态不是 `unauthenticated` 时才附加该原因。
 
 2026-11-26 Linux 会话存储改为两级：有 Secret Service 时用钥匙环，没有时退回到 profile 目录的 `session-key` 文件（0600），并在 `status` 里用 `session_store` / `session_store_weak` 如实报告。理由是没有常驻服务后，headless 主机不落盘就只能每条命令重新解锁，功能无法与 macOS/Windows 对齐。文件被截断或改写按"无会话"处理；`lock`、`logout`、会话到期会同时清掉钥匙环和文件。验证：headless（无 D-Bus、无钥匙环）端到端 34 项通过，`status` 报 `session_store: file`、`session_store_weak: true`，且断言该文件权限为 0600；有 Secret Service 时另跑一轮确认走钥匙环且不产生该文件。macOS 上 `status` 报 `session_store: keychain`。
 
@@ -446,4 +449,4 @@ node apps/cli/scripts/agentkeybox-e2e.mjs
 ./akb --profile phynews status --json
 ```
 
-此后的凭据请求只需正常解锁 Mac。若系统刚锁屏，等待用户解锁后重试。主动执行 `auth lock` 会撤销已保存的解锁能力，可用 `auth unlock` 重新绑定。macOS 默认由锁屏策略控制，不设超时；如需超时，用 `session policy set`。Linux 仍可通过 `session policy` 或 `AKB_IDLE_MS` / `AKB_MAX_MS` 配置超时。
+此后的凭据请求只需正常解锁 Mac。若系统刚锁屏，等待用户解锁后重试。主动执行 `auth lock` 会撤销已保存的解锁能力，可用 `auth unlock` 重新绑定。macOS 默认由锁屏策略控制，不设超时；如需超时，用 `session policy set`。Linux 通过 `session policy` 配置超时（没有锁屏门控，时间限制是唯一的自动到期手段）。

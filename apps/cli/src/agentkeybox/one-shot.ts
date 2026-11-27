@@ -113,6 +113,8 @@ export async function runForegroundCommand(profile: string, request: Request): P
     requireActiveScreen(await screenState());
     await services.init({ connectToDesktop: false });
     const backend = new Backend(services, null, null);
+    // Report the limits that actually apply, so `status` agrees with `session policy show`.
+    backend.setPolicy(loadPolicy(dir, noSessionLimits));
     backend.setAudit(fileAudit(dir));
     backend.setUnlockHook(dir, loadUnlockHook(dir));
     const result = await backend.dispatch(request);
@@ -131,7 +133,15 @@ export async function runForegroundCommand(profile: string, request: Request): P
     } else if (VAULT_ACCESS.includes(operation)) {
       touchSessionState(dir);
     }
-    if (expired && operation === "status" && result && typeof result === "object") {
+    // Only a logged-in account can have an expired session. Without an account the reason
+    // would be misleading: there was never a session to expire.
+    if (
+      expired &&
+      operation === "status" &&
+      result &&
+      typeof result === "object" &&
+      (result as { status?: string }).status !== "unauthenticated"
+    ) {
       return { ...result, lock_reason: "session_expired" };
     }
     return result;

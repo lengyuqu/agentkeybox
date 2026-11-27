@@ -17,7 +17,7 @@ AgentKeybox 是面向 agent 的 Vaultwarden 客户端，基于本仓库 `apps/cl
 1. **凭据值不进上下文。** 用 `run --env NAME=<ref>[#field]` 把值注入子进程环境变量，让命令消费；不要在命令参数、对话、文件里出现明文。
 2. **避免 `credential get`。** 它把值打印到 stdout，会直接进入上下文。仅当用户明确要手动查看、且由人在终端执行时考虑；agent 自己调用一律改用 `run`。
 3. **绝不索要主密码。** 锁着时（`VAULT_LOCKED` / `akb_status` locked）让用户自己在终端执行 `auth unlock` 或 `auth login`。不接收、不转述、不写入主密码。
-4. **写入值只走标准输入或由 AKB 生成。** 用 `--password-stdin`、`--stdin`、`--private-key-stdin`、`--generate`、`--generate-key`。不要把新密码放进命令行参数。
+4. **写入值只走标准输入或由 AKB 生成。** `item create` 用 `--password-stdin` / `--private-key-stdin` / `--generate-password` / `--generate-key`；`item set` 用 `--stdin` / `--generate`。不要把新密码放进命令行参数。
 5. **不绕过锁屏门控。** 锁屏、`SCREEN_LOCKED`、会话断开时停止并让用户处理，不要改环境变量或 profile 权限来"跑通"。
 6. **引用用 `ref:<名称>` 或 `id:<UUID>`。** 精确匹配；名称片段会被拒绝（`INVALID_REFERENCE`）。重复引用报 `AMBIGUOUS_MATCH`，改用 `id:`。
 7. **删除是软删除。** `item delete` 进回收站，可用 `item restore` 恢复；没有彻底清除命令，agent 无法永久销毁数据。

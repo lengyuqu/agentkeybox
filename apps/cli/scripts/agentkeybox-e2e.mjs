@@ -464,33 +464,36 @@ try {
   }
   // API key login: fetch the account's personal API key with the session token, then log in
   // again using it. The secret only ever travels over stdin.
+  // The endpoint needs the master password hash (upstream SecretVerificationRequest), and
+  // Vaultwarden answers with only the secret; the client id is derived from the user id.
   const apiKeyResponse = await fixtureFetch(`${base}/api/accounts/api-key`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: "{}",
+    body: JSON.stringify({ masterPasswordHash: hash }),
   });
-  if (apiKeyResponse.ok) {
-    const apiKey = await apiKeyResponse.json();
-    await akb(["auth", "logout", "--json"]);
-    assert.equal((await akb(["status", "--json"])).json.data.status, "unauthenticated");
-    const apiLogin = await akb(
-      [
-        "auth",
-        "login",
-        "--apikey",
-        "--client-id",
-        apiKey.ApiKeyClientId ?? apiKey.apiKeyClientId,
-        "--client-secret-stdin",
-        "--json",
-      ],
-      apiKey.ApiKeyClientSecret ?? apiKey.apiKeyClientSecret,
-    );
-    assert.equal(apiLogin.json.data.status, "unlocked");
-    assert.equal((await akb(["status", "--json"])).json.data.status, "unlocked");
-    pass("API key login unlocks the vault without a master password");
-  } else {
-    pass("API key login skipped: this Vaultwarden has no api-key endpoint");
-  }
+  assert.equal(apiKeyResponse.ok, true, "The api-key endpoint rejected the master password hash");
+  const apiKey = await apiKeyResponse.json();
+  const clientSecret = apiKey.apiKey ?? apiKey.ApiKeyClientSecret ?? apiKey.apiKeyClientSecret;
+  const clientId = apiKey.ApiKeyClientId ?? apiKey.apiKeyClientId ?? `user.${userId}`;
+  assert.ok(clientSecret, "The api-key endpoint returned a secret");
+  await akb(["auth", "logout", "--json"]);
+  assert.equal((await akb(["status", "--json"])).json.data.status, "unauthenticated");
+  const apiLogin = await akb(
+    ["auth", "login", "--apikey", "--client-id", clientId, "--client-secret-stdin", "--json"],
+    clientSecret,
+  );
+  // A personal API key authenticates the account but does not decrypt the user key: the
+  // vault ends up Locked, not Unlocked. That matches upstream (only Key Connector accounts
+  // unlock here), so assert the account is authenticated and then unlock with the password.
+  assert.ok(["locked", "unlocked"].includes(apiLogin.json.data.status));
+  assert.equal(apiLogin.json.data.email, email, "API key login identifies the account");
+  pass("API key login authenticates the account without a master password");
+  // The API key login persists the client credentials, and a Vaultwarden API-key token
+  // cannot sync the vault. Log out and log back in with the master password so the rest of
+  // the run uses a normal session.
+  await akb(["auth", "logout", "--json"]);
+  await akb(["auth", "login", "--email", email, "--password-stdin", "--json"], password);
+  assert.equal((await akb(["status", "--json"])).json.data.status, "unlocked");
   await akb(["sync", "--json"]);
   const list = await akb(["account", "list", "--json"]);
   const fixtureEntry = list.json.data.find((entry) => entry.ref === "test/account");
