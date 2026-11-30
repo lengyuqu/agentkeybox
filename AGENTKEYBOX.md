@@ -178,7 +178,7 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 - 记录 `get`、`resolve`、`create`、`set`、`delete` 和 `run`，成功和失败都记（失败带 `code`）。`list`、`show` 只是发现，不记。
 - 只写时间、操作、引用、条目 ID、字段名、环境变量名、程序文件名和退出码。**不写任何值**，也不写命令参数（参数里可能带密钥）。引用和字段名只有符合格式才记录，否则留空。
 - 读取类操作如果记录写不进去，凭据不会返回（`AUDIT_FAILED`）。写入类操作已经完成，照常返回，但回复里带 `audit_failed: true`。`run` 在命令结束后才记录，写入失败只在 AKB 自己的标准错误输出里提示。
-- 文件超过 5 MiB 时改名为 `audit.log.1`，只保留一份旧文件。POSIX 下权限为 0600；Windows 沿用 profile 目录的权限。
+- 文件超过 5 MiB 时改名为 `audit.log.1`，只保留一份旧文件。检查大小、轮转和追加由独立的跨进程锁保护，避免并发 `run` 覆盖刚轮转的历史；争用时有界等待，无法取得锁按写审计失败处理。POSIX 下权限为 0600；Windows 沿用 profile 目录的权限。
 - 设置环境变量 `AKB_AUDIT=off` 可关闭。日志不防篡改：同一操作系统用户能改写它，它记录的是 AKB 的使用，不是对抗本机攻击者的证据。
 
 ## 通行密钥
@@ -242,7 +242,7 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 
 - 不提供读取密码、TOTP 或任何字段值的工具。需要验证码时，用 `akb_run` 的 `field: "totp"` 把它注入命令。
 - 写入工具不接受值：调用参数本身就在对话里，把密码放进去等于泄露。传入的 `password` 之类的多余字段会被忽略，不会存储。需要写入指定值时，用命令行的标准输入方式。
-- `akb_run` 不经过 shell，没有标准输入；`command` 里程序和参数分开给。默认 120 秒超时，最长 600 秒，超时报告退出码 124 并停止命令。每路输出最多保留 64 KiB，超出时标明被截断。
+- `akb_run` 不经过 shell，没有标准输入；`command` 里程序和参数分开给。默认 120 秒超时，最长 600 秒，超时报告退出码 124。POSIX 下先向命令的独立进程组发送 TERM，宽限 2 秒后发送 KILL；Windows 使用系统 `taskkill /T /F` 终止进程树。终止后最多再等待 2 秒排空输出。主动脱离进程组的后代不在 POSIX 终止保证内，这不是沙箱。每路输出最多保留 64 KiB，超出时标明被截断，捕获缓冲区不会随丢弃的输出增长。
 - `--read-only` 只提供 `akb_status`、`akb_find`、`akb_show`、`akb_run`、`akb_passkey_assert`。
 - 调用在服务进程内逐个执行：前台模式下会话密钥暂存在进程环境里，并发会互相取走。
 - 审计日志照常记录，`akb_run` 与命令行 `run` 的记录相同。
@@ -255,7 +255,7 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 - 服务器必须使用 HTTPS，包括本地测试。私有 CA 可通过 Node 的 `NODE_EXTRA_CA_CERTS` 指向受信任证书。
 - 默认数据目录为 `~/.agentkeybox/profiles/<profile>/bw`，可用 `AKB_HOME` 隔离。每个 profile 的操作串行，避免并发进程覆盖同一个本地数据库。
 - 首次登录或执行 `auth unlock` 后，macOS 把 Bitwarden 会话恢复密钥交给 Keychain，Windows 交给当前用户的 Credential Manager。后续命令可恢复会话。主密码和会话恢复密钥不写入 profile。上游仍维护登录令牌和加密保险库。
-- 锁屏、切换用户或状态无法确认时，AKB 拒绝读取；返回结果前会再次检查。Windows 还会拒绝会话已断开和没有交互桌面的调用。手动 `auth lock` 或 `auth logout` 会移除已保存的密钥。可以另外设置时间上限（见下）。系统凭据存储不可访问时，分别返回 `KEYCHAIN_UNAVAILABLE` 或 `CREDENTIAL_STORE_UNAVAILABLE`。操作系统用户仍是信任边界。
+- 锁屏、切换用户或状态无法确认时，AKB 拒绝读取；返回结果前会再次检查。Windows 还会拒绝会话已断开和没有交互桌面的调用。手动 `auth lock` 或 `auth logout` 先持久化撤销状态，再移除已保存的密钥；删除失败会报错，不会默默宣称成功，旧会话也不会被后续命令恢复。可以另外设置时间上限（见下）。系统凭据存储不可访问时，分别返回 `KEYCHAIN_UNAVAILABLE` 或 `CREDENTIAL_STORE_UNAVAILABLE`。操作系统用户仍是信任边界。
 - Windows 和 macOS 默认不设时间上限，会话一直保留到桌面锁屏或手动锁定。想让它更早结束，可以设置上限：
 
   ```bash
@@ -283,7 +283,7 @@ macOS 用 Keychain，Windows 用凭据管理器，Linux 用 Secret Service。AKB
 
 - 会话密钥能解开本地保险库缓存。同一操作系统用户（以及能离线读取磁盘的人）拿到这个文件就拿到了已解锁的保险库。macOS Keychain、Windows 凭据管理器和 Secret Service 都提供了更多保护（访问控制、与登录会话绑定、锁屏门控）。
 - 因此 `status` 会如实报告当前用的是哪种存储：`session_store` 为 `keychain`、`credential_manager`、`secret_service` 或 `file`，同时 `session_store_weak` 在文件兜底时为 `true`。脚本可以据此判断自己跑在哪种环境里。
-- 文件被截断或改写时按"没有会话"处理，不会当成可用的密钥；`lock`、`logout` 和会话到期会同时清掉钥匙环与文件，避免切换存储后留下残留。
+- 文件被截断或改写时按"没有会话"处理，不会当成可用的密钥。`session-store.json` 仅记录存储类型和撤销状态，不含密钥；恢复会话使用已记录的存储，不会因 D-Bus 环境变化而重新选中旧钥匙环会话。`lock`、`logout` 和会话到期先持久化撤销状态，再删除文件和可访问的系统存储密钥；无法确认系统存储删除成功时明确报错，但旧会话仍被本地撤销状态阻止恢复。新的成功解锁才会重新启用会话。文件兜底且没有使用过钥匙环的 headless 环境仍可正常锁定。
 - 锁屏门控在 Linux 上仍然不存在（`screen_state` 为 `not_applicable`），所以文件兜底的主机上，唯一的时间限制来自 `session policy`。建议这类主机显式设置 `--idle` 和 `--max`。
 
 ### 解锁提示
@@ -358,6 +358,8 @@ node apps/cli/scripts/agentkeybox-e2e.mjs
 2026-11-24 SSH 密钥写入支持：`item create --type ssh` 与 `item set --field private_key` 新增 SSH 密钥条目（上游 `CipherType.SshKey`）的写入。生成用上游 SDK 的 `generate_ssh_key`（Ed25519），导入用 `import_ssh_key`（未加密的 OpenSSH 或 PKCS8 私钥，ed25519 或 RSA），公钥和 SHA256 指纹由 SDK 派生。私钥与密码同规则：只走标准输入或由 AKB 生成，不回显；MCP 的 `akb_create`（`type: ssh`）和 `akb_rotate`（`field: private_key`）只支持生成，导入不开放给 MCP，因为那会让值经过 agent 的上下文。单元测试由 167 项增至 176 项全部通过，类型检查无错误；源码构建与独立版各 33 项端到端检查通过、退出码 0，新增的 3 项覆盖生成与导入不打印私钥、轮换与类型拒绝、`run` 注入多行私钥并整体打码，审计日志的“不含值”检查也加入了私钥。SDK 的 wasm SSH API 在 pkg 独立版里可用，无需打包改动。Linux 与 macOS 的端到端记录早于这 3 项检查，未重跑。
 
 本轮环境说明：验证机是内置 Administrator 账户且 UAC 关闭（`EnableLUA=0`），不存在当前用户的普通权限令牌，普通权限环境的验收仍待在有标准用户或开启 UAC 的机器上做。系统 `Temp` 的 ACL 被其他沙箱工具加入了额外的组（Modify 权限），AKB 的 `UNSAFE_DIRECTORY` 检查正确地拒绝了它；测试改用当前用户所有、DACL 干净的私有目录作为 `TEMP`。OpenSSL 用最小配置文件绕开本机配置里的 `keyid:nonss` 笔误。这两项都只影响测试环境，不改变产品检查。锁屏步骤本轮重试失败：验证机通过 RDP 接入，Win+L 锁定的是本地客户端而不是远程会话，脚本在 180 秒内没有观察到锁屏状态；这是测试环境限制，不是产品缺陷，锁屏门控沿用 2026-11-22 的实测记录。在 RDP 中重跑需要用 Ctrl+Alt+End → 锁定，或 `tsdiscon` 断开后重连。
+
+2026-11-30 安全与可靠性修复：会话撤销状态先持久化，系统存储删除失败不再被忽略，且不会恢复残留旧会话；固定会话存储来源并保留 headless 文件兜底的正常锁定和重复锁定；恢复原有会话时间以准确报告 `expires_at`；审计轮转和追加加跨进程锁；标准输入统一按完整 UTF-8 字节解码；`otpauth` 内的种子也做 base32 格式校验；MCP 输出改用固定容量缓冲区，超时升级终止进程树；发布流程从目标标签解析一次提交，再让所有构建检出同一提交。macOS 本地验证：25 个测试套件、252 项测试全部通过（`--detectOpenHandles` 无残留句柄报告），CLI 类型检查、AKB ESLint、TypeScript 格式检查与源码构建通过，`--version` / `--help` 冒烟通过。回归包含真实模拟子进程的超时清理和独立进程审计轮转；Windows 进程树终止及 Linux 系统存储故障路径为模拟测试，未重跑真实保险库、跨平台端到端或实际发布。构建仍有可选 Kerberos 依赖和 Keychain 旧 API 弃用警告，未作为本轮八项修复的一部分处理。
 
 2026-11-27 文档全量校对（三个并行审计）同时发现两个代码缺陷，均已修复：① `status.session_policy` 永远报 `{idle_ms:null,max_ms:null}`——`Backend` 用 `null,null` 构造且 `setPolicy()` 全仓无调用方，与 `session policy show` 自相矛盾；现在前台命令在派发前用 `loadPolicy()` 设置真实策略。② 未登录账户的 `status` 会报 `lock_reason: "session_expired"`——`sessionExpired()` 在无会话状态文件时返回 true，但从未登录过并没有会话可过期；现在只在状态不是 `unauthenticated` 时才附加该原因。
 

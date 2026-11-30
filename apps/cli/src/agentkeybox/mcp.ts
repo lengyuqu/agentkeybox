@@ -81,15 +81,19 @@ function whole(input: Json, key: string): string | undefined {
 
 /** A sink that keeps the start of the output and counts what it had to drop. */
 function capture() {
-  const chunks: Buffer[] = [];
+  // Own one bounded allocation: slices would retain arbitrarily large source buffers,
+  // and even empty slices would accumulate after the limit was reached.
+  const output = Buffer.alloc(MAX_OUTPUT_BYTES);
   let kept = 0;
   let dropped = 0;
   const sink = new Writable({
     write(chunk: Buffer, _encoding, done) {
-      const room = Math.max(0, MAX_OUTPUT_BYTES - kept);
-      chunks.push(chunk.subarray(0, room));
-      kept += Math.min(room, chunk.length);
-      dropped += Math.max(0, chunk.length - room);
+      const take = Math.min(MAX_OUTPUT_BYTES - kept, chunk.length);
+      if (take > 0) {
+        chunk.copy(output, kept, 0, take);
+        kept += take;
+      }
+      dropped += chunk.length - take;
       done();
     },
   });
@@ -97,7 +101,7 @@ function capture() {
     sink,
     result: () => ({
       // The redactor passes bytes through unchanged, so this is the command's own text.
-      text: Buffer.concat(chunks).toString("utf8"),
+      text: output.toString("utf8", 0, kept),
       dropped,
     }),
   };

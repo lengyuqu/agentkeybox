@@ -2,6 +2,7 @@ import { of } from "rxjs";
 
 import { AuthenticationStatus } from "@bitwarden/common/auth/enums/authentication-status";
 
+import { LockCommand } from "../auth/commands/lock.command";
 import type { ServiceContainer } from "../service-container/service-container";
 
 import { Backend } from "./backend";
@@ -65,6 +66,38 @@ describe("screen-locked vault requests", () => {
 });
 
 describe("session policy reporting", () => {
+  it("restores persisted timestamps for expires_at and max lifetime across idle touches", async () => {
+    const { backend } = fixture();
+    const now = Date.now();
+    backend.restoreSessionState({ unlocked_at: now - 20_000, accessed_at: now - 1000 });
+    backend.setPolicy({ idle_ms: 10_000, max_ms: 25_000 });
+    await expect(backend.dispatch({ operation: "status" })).resolves.toMatchObject({
+      expires_at: new Date(now + 5000).toISOString(),
+    });
+    await backend.dispatch({ operation: "list" });
+    await expect(backend.dispatch({ operation: "status" })).resolves.toMatchObject({
+      expires_at: new Date(now + 5000).toISOString(),
+    });
+  });
+
+  it.each(["idle", "max"])(
+    "enforces restored %s expiry, including time spent initializing services",
+    async (limit) => {
+      const { backend } = fixture();
+      const now = Date.now();
+      const run = jest.fn().mockResolvedValue(undefined);
+      jest.mocked(LockCommand).mockImplementation(() => ({ run }) as unknown as LockCommand);
+      backend.restoreSessionState({ unlocked_at: now - 20_000, accessed_at: now - 10_000 });
+      backend.setPolicy(
+        limit === "idle" ? { idle_ms: 5000, max_ms: null } : { idle_ms: null, max_ms: 15_000 },
+      );
+      process.env.BW_SESSION = "not-forwarded";
+      await backend.dispatch({ operation: "status" });
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(process.env.BW_SESSION).toBeUndefined();
+    },
+  );
+
   it("reports the policy that was set, not the constructor defaults", async () => {
     const { backend } = fixture();
     backend.setPolicy({ idle_ms: 1_800_000, max_ms: 43_200_000 });

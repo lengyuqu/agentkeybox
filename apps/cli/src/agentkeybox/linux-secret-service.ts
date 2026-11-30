@@ -7,8 +7,8 @@ import { AkbError } from "./protocol";
  * Linux keeps the session key in the Secret Service (gnome-keyring, KWallet, KeePassXC and
  * others speak it), the counterpart of the macOS Keychain and the Windows Credential Manager.
  * The `secret-tool` command from libsecret is the stable way to reach it without linking a
- * native library into the CLI. Headless hosts have no Secret Service, so they cannot keep a
- * session between commands at all; AKB reports that instead of weakening the store.
+ * native library into the CLI. On headless hosts without Secret Service, session-store
+ * explicitly falls back to a private file and reports the weaker storage in status.
  */
 
 const SERVICE = "dev.agentkeybox.session.v1";
@@ -42,7 +42,10 @@ function commandExists(name: string): boolean {
   return false;
 }
 
-function run(args: string[], input?: string): Promise<{ status: number; stdout: string }> {
+function run(
+  args: string[],
+  input?: string,
+): Promise<{ status: number; stdout: string; hasStderr: boolean }> {
   return new Promise((resolve) => {
     // secret-tool needs the D-Bus session address to reach the keyring, and nothing else:
     // in particular no BW_SESSION or other AKB state.
@@ -56,9 +59,14 @@ function run(args: string[], input?: string): Promise<{ status: number; stdout: 
       "secret-tool",
       args,
       { env, maxBuffer: 4096, timeout: 5000 },
-      (error, stdout) => {
-        const status = error ? (typeof error.code === "number" ? error.code : -1) : 0;
-        resolve({ status, stdout: status === 0 ? stdout : "" });
+      (error, stdout, stderr) => {
+        const status = error
+          ? !error.killed && !error.signal && typeof error.code === "number"
+            ? error.code
+            : -1
+          : 0;
+        // Never retain or forward tool diagnostics, which may contain sensitive details.
+        resolve({ status, stdout: status === 0 ? stdout : "", hasStderr: stderr.length > 0 });
       },
     );
     child.stdin?.on("error", () => {});
@@ -87,15 +95,18 @@ export async function secretServiceSession(
     return undefined;
   }
   if (operation === "remove") {
-    const { status } = await run(["clear", ...base]);
-    // secret-tool reports "no such item" with exit status 1; removing it again is not an error.
-    if (status !== 0 && status !== 1) {
+    const { status, hasStderr } = await run(["clear", ...base]);
+    // libsecret's secret_tool_action_clear returns 1 both for no match and GError,
+    // but every GError is printed to stderr. Do not parse localized diagnostics:
+    // only a normal exit 1 with no diagnostic is the documented no-match path.
+    // Killed/signaled/spawn-failed processes are status -1 and never count as absent.
+    if (status !== 0 && !(status === 1 && !hasStderr)) {
       throw unavailable();
     }
     return undefined;
   }
-  const { status, stdout } = await run(["lookup", ...base]);
-  if (status === 1) {
+  const { status, stdout, hasStderr } = await run(["lookup", ...base]);
+  if (status === 1 && !hasStderr) {
     // secret-tool reports "no such item" with exit status 1.
     return undefined;
   }

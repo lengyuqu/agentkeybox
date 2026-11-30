@@ -1,4 +1,9 @@
-import { Writable } from "node:stream";
+import * as childProcesses from "node:child_process";
+import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { constants } from "node:os";
+import { win32 } from "node:path";
+import { PassThrough, Writable } from "node:stream";
 
 import { parseSecretSpec, parseSecretSpecs, parseSecretSpecsPayload } from "./protocol";
 import { runWithSecrets, TIMEOUT_EXIT_CODE } from "./run";
@@ -165,6 +170,174 @@ describe("runWithSecrets options", () => {
     expect(out.text()).toBe("begin\n");
     expect(Date.now() - started).toBeLessThan(10_000);
   });
+
+  const posixIt = process.platform === "win32" ? it.skip : it;
+
+  posixIt.each([false, true])(
+    "kills a TERM-ignoring process tree (leader exits on TERM: %s), without leftovers",
+    async (leaderExits) => {
+      const out = collector();
+      const descendant = `
+        process.on('SIGTERM', () => {});
+        process.send(process.pid);
+        setTimeout(() => process.exit(99), 8000); // Safety net even when the runner regresses.
+        setInterval(() => {}, 1000);
+      `;
+      const script = `
+        const { spawn } = require('node:child_process');
+        process.on('SIGTERM', () => { ${leaderExits ? "process.exit(0)" : ""} });
+        const child = spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], {
+          stdio: ['ignore', ${leaderExits ? "'ignore', 'ignore'" : "'inherit', 'inherit'"}, 'ipc']
+        });
+        child.on('message', pid => process.stdout.write(JSON.stringify([process.pid, pid]) + '\\n'));
+        setTimeout(() => process.exit(99), 8000);
+        setInterval(() => {}, 1000);
+      `;
+      const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+      const listeners = signals.map((signal) => process.listenerCount(signal));
+      const started = Date.now();
+      let pids: number[] = [];
+      try {
+        const code = await runWithSecrets(
+          [process.execPath, "-e", script],
+          {},
+          { out: out.stream, err: collector().stream },
+          { stdin: "ignore", timeoutMs: 900 },
+        );
+        pids = JSON.parse(out.text().trim());
+        expect(code).toBe(TIMEOUT_EXIT_CODE);
+        expect(Date.now() - started).toBeLessThan(8000);
+        expect(pids).toHaveLength(2);
+        // A killed orphan can briefly be a zombie until init reaps it on Linux.
+        // It is no longer executing or holding resources/pipes in that state.
+        const running = (pid: number) => {
+          try {
+            process.kill(pid, 0);
+            const state = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], {
+              encoding: "utf8",
+            });
+            return !state.trim().startsWith("Z");
+          } catch {
+            return false;
+          }
+        };
+        const deadline = Date.now() + 2000;
+        while (pids.some(running) && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        expect(pids.filter(running)).toEqual([]);
+        expect(signals.map((signal) => process.listenerCount(signal))).toEqual(listeners);
+        expect(out.stream.listenerCount("drain")).toBe(0);
+      } finally {
+        // Also clean up when a regression causes an assertion to fail.
+        if (pids.length === 0 && out.text().trim()) {
+          pids = JSON.parse(out.text().trim());
+        }
+        for (const pid of pids) {
+          if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+            try {
+              process.kill(pid, "SIGKILL");
+            } catch {
+              // Already reaped.
+            }
+          }
+        }
+      }
+    },
+    12_000,
+  );
+
+  posixIt("preserves non-timeout signal exit codes", async () => {
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+      const outcome = await run(`process.kill(process.pid, ${JSON.stringify(signal)})`, {});
+      expect(outcome.code).toBe(128 + constants.signals[signal]);
+    }
+  });
+
+  it("removes a pending backpressure listener when cutting off timed-out output", async () => {
+    const out = new Writable({
+      highWaterMark: 1,
+      write(_chunk, _encoding, _done) {
+        // Deliberately never drain.
+      },
+    });
+    const code = await runWithSecrets(
+      [process.execPath, "-e", "process.stdout.write('x'); setInterval(() => {}, 1000)"],
+      {},
+      { out, err: collector().stream },
+      { stdin: "ignore", timeoutMs: 700 },
+    );
+    expect(code).toBe(TIMEOUT_EXIT_CODE);
+    expect(out.listenerCount("drain")).toBe(0);
+    out.destroy();
+  }, 10_000);
+
+  it.each([false, true])(
+    "uses bounded Windows taskkill before killing the leader (taskkill fails: %s)",
+    async (fails) => {
+      const platform = Object.getOwnPropertyDescriptor(process, "platform");
+      const child = Object.assign(new EventEmitter(), {
+        pid: process.pid + 100_000,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill: jest.fn(),
+      });
+      const close = () => {
+        child.signalCode = "SIGKILL";
+        child.stdout.end();
+        child.stderr.end();
+        child.emit("close", null, "SIGKILL");
+      };
+      child.kill.mockImplementation(() => {
+        close();
+        return true;
+      });
+      const spawn = jest.spyOn(childProcesses, "spawn").mockReturnValue(child as never);
+      const killer = { kill: jest.fn() };
+      const taskkill = jest.spyOn(childProcesses, "execFile").mockImplementation(((
+        ...args: unknown[]
+      ) => {
+        expect(child.kill).not.toHaveBeenCalled();
+        const callback = args[3] as (error: Error | null) => void;
+        setImmediate(() => {
+          if (!fails) {
+            close();
+          }
+          callback(fails ? new Error("taskkill unavailable") : null);
+        });
+        return killer;
+      }) as unknown as typeof childProcesses.execFile);
+      Object.defineProperty(process, "platform", { value: "win32" });
+      try {
+        const code = await runWithSecrets(
+          ["program"],
+          {},
+          { out: collector().stream, err: collector().stream },
+          { stdin: "ignore", timeoutMs: 1 },
+        );
+        expect(code).toBe(TIMEOUT_EXIT_CODE);
+        expect(spawn).toHaveBeenCalledWith(
+          "program",
+          [],
+          expect.objectContaining({ shell: false, detached: false }),
+        );
+        expect(taskkill).toHaveBeenCalledTimes(1);
+        const [executable, args, options] = taskkill.mock.calls[0];
+        expect(win32.isAbsolute(executable)).toBe(true);
+        expect(executable).toMatch(/taskkill\.exe$/);
+        expect(args).toEqual(["/PID", String(child.pid), "/T", "/F"]);
+        expect(options).toEqual({ windowsHide: true, timeout: 2000 });
+        expect(child.kill.mock.calls).toEqual(fails ? [["SIGKILL"]] : []);
+        expect(killer.kill).not.toHaveBeenCalled();
+      } finally {
+        Object.defineProperty(process, "platform", platform!);
+        spawn.mockRestore();
+        taskkill.mockRestore();
+      }
+    },
+  );
 
   it("gives the command no standard input when asked", async () => {
     const out = collector();

@@ -143,15 +143,17 @@ export function parseNewSshKey(args: Record<string, string>): NewSshKey {
  * text, so trying to generate one proves nothing about the seed. Check its shape here.
  */
 export function isTotpSeed(value: string): boolean {
-  const seed = value.trim();
+  let seed = value.trim();
   if (/^otpauth:\/\/totp\//i.test(seed)) {
     try {
-      return !!new URL(seed).searchParams.get("secret");
+      seed = new URL(seed).searchParams.get("secret") ?? "";
     } catch {
       return false;
     }
+  } else {
+    seed = seed.replace(/^steam:\/\//i, "");
   }
-  const secret = seed.replace(/^steam:\/\//i, "").replace(/[\s-]/g, "");
+  const secret = seed.replace(/[\s-]/g, "");
   return /^[A-Za-z2-7]{8,}=*$/.test(secret);
 }
 

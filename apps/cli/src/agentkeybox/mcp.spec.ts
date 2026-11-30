@@ -277,6 +277,50 @@ describe("akb_run", () => {
     expect(outcome.body.truncated).toContain("cut");
   });
 
+  it("owns bounded capture storage rather than retaining source Buffer backing allocations", async () => {
+    const limit = 64 * 1024;
+    // Distinct, oversized ArrayBuffers make backing-store sharing observable without GC.
+    const first = Buffer.alloc(limit - 3, "a");
+    const partial = Buffer.alloc(4 * 1024 * 1024, "b");
+    const dropped = Buffer.alloc(4 * 1024 * 1024, "c");
+    const firstCopy = jest.spyOn(first, "copy");
+    const partialCopy = jest.spyOn(partial, "copy");
+    const droppedCopy = jest.spyOn(dropped, "copy");
+    const droppedSlice = jest.spyOn(dropped, "subarray");
+    const d = deps({
+      run: jest.fn().mockImplementation(async (_c, _s, sinks) => {
+        sinks.out.write(first);
+        sinks.out.write(partial);
+        for (let i = 0; i < 100; i++) {
+          sinks.out.write(dropped);
+        }
+        // If capture retained views, these mutations corrupt the captured prefix.
+        first.fill("x");
+        partial.fill("y");
+        return 0;
+      }),
+    });
+    const outcome = await result(d, "akb_run", {
+      env: [{ name: "A", ref: "ref:x" }],
+      command: ["chatty"],
+    });
+    expect(outcome.body.stdout).toBe("a".repeat(limit - 3) + "bbb");
+    expect(outcome.body.truncated).toContain("cut");
+    expect(firstCopy).toHaveBeenCalledTimes(1);
+    expect(partialCopy).toHaveBeenCalledTimes(1);
+    const storage = partialCopy.mock.calls[0][0];
+    expect(storage).toBe(firstCopy.mock.calls[0][0]);
+    expect(storage.byteLength).toBe(limit);
+    expect(storage.buffer.byteLength).toBe(limit);
+    expect(storage.buffer).not.toBe(first.buffer);
+    expect(storage.buffer).not.toBe(partial.buffer);
+    expect(storage.buffer).not.toBe(dropped.buffer);
+    expect(partialCopy).toHaveBeenCalledWith(storage, limit - 3, 0, 3);
+    // Exhausted writes must not even create empty views that pin the original 4 MiB.
+    expect(droppedSlice).not.toHaveBeenCalled();
+    expect(droppedCopy).not.toHaveBeenCalled();
+  });
+
   it("passes a start failure on as a tool error", async () => {
     const d = deps({
       run: jest.fn().mockRejectedValue(new AkbError("RUN_FAILED", "Command not found.", 9)),

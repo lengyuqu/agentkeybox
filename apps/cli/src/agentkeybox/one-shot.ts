@@ -12,6 +12,7 @@ import { profileDirectory } from "./profile";
 import { AkbError, Request, VAULT_ACCESS } from "./protocol";
 import { requireActiveScreen, screenState } from "./screen";
 import {
+  loadSessionState,
   removeSessionState,
   sessionExpired,
   startSessionState,
@@ -115,6 +116,9 @@ export async function runForegroundCommand(profile: string, request: Request): P
     const backend = new Backend(services, null, null);
     // Report the limits that actually apply, so `status` agrees with `session policy show`.
     backend.setPolicy(loadPolicy(dir, noSessionLimits));
+    if (process.env.BW_SESSION !== undefined) {
+      backend.restoreSessionState(loadSessionState(dir));
+    }
     backend.setAudit(fileAudit(dir));
     backend.setUnlockHook(dir, loadUnlockHook(dir));
     const result = await backend.dispatch(request);

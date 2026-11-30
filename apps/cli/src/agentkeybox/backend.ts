@@ -49,6 +49,7 @@ import {
   VAULT_WRITES,
 } from "./protocol";
 import { requireActiveScreen, screenState } from "./screen";
+import type { SessionState } from "./session-state";
 import { sessionStore, sessionStoreIsWeak } from "./session-store";
 import { claimUnlockHook, UnlockHook } from "./unlock-hook";
 import {
@@ -496,6 +497,12 @@ export class Backend {
     return { ...metadata(view), deleted: true };
   }
 
+  /** Restore the original clocks, never restart a persisted session's lifetime. */
+  restoreSessionState(state: SessionState | undefined) {
+    this.unlockedAt = state?.unlocked_at ?? 0;
+    this.accessedAt = state?.accessed_at ?? 0;
+  }
+
   setPolicy(policy: SessionPolicy) {
     this.idleMs = policy.idle_ms;
     this.maxMs = policy.max_ms;
@@ -546,8 +553,8 @@ export class Backend {
                 : null,
       server: env.getUrls().base,
       email: account?.email,
-      session_store: sessionStore(),
-      session_store_weak: sessionStoreIsWeak(),
+      session_store: sessionStore(this.profileDir),
+      session_store_weak: sessionStoreIsWeak(this.profileDir),
       last_sync_at: await s.syncService.getLastSync(),
       session_policy: this.policy(),
       expires_at:

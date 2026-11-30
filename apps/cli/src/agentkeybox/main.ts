@@ -4,6 +4,7 @@ import { Command, CommanderError } from "commander";
 import * as inquirer from "inquirer";
 
 import { fileAudit } from "./audit";
+import { readSecretInput } from "./input";
 import { serveMcp } from "./mcp";
 import { performer, runCommand, serialized } from "./operations";
 import { loadPolicy, noSessionLimits, parseDuration, savePolicy } from "./policy";
@@ -44,14 +45,7 @@ async function send(operation: string, args: Record<string, string> = {}, raw = 
 async function password(fromStdin: boolean): Promise<string> {
   requireActiveScreen(await screenState());
   if (fromStdin) {
-    let value = "";
-    for await (const chunk of process.stdin) {
-      value += chunk.toString();
-      if (Buffer.byteLength(value) > 16384) {
-        throw new AkbError("INPUT_TOO_LARGE", "Password input exceeds limit.", 2);
-      }
-    }
-    return value.replace(/\r?\n$/, "");
+    return readSecretInput(process.stdin, 16384, "Password input exceeds limit.");
   }
   if (program.opts().json || program.opts().input === false || !process.stdin.isTTY) {
     throw new AkbError(
@@ -251,14 +245,7 @@ program
   });
 /** Read a value from standard input. The value is never taken from a command-line argument. */
 async function readValue(): Promise<string> {
-  let value = "";
-  for await (const chunk of process.stdin) {
-    value += chunk.toString();
-    if (Buffer.byteLength(value) > 65536) {
-      throw new AkbError("INPUT_TOO_LARGE", "Value exceeds the size limit.", 2);
-    }
-  }
-  return value.replace(/\r?\n$/, "");
+  return readSecretInput(process.stdin, 65536, "Value exceeds the size limit.");
 }
 
 const item = program.command("item").description("Create and change vault items");

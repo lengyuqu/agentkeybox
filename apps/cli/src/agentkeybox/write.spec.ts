@@ -395,6 +395,8 @@ describe("isTotpSeed", () => {
       "jbswy3dp-ehpk3pxp\n",
       "MFRGGZDFMZTWQ2LK====",
       "otpauth://totp/GitHub:me?secret=JBSWY3DPEHPK3PXP&issuer=GitHub",
+      "otpauth://totp/GitHub:me?secret=jbswy3dp-ehpk3pxp",
+      "otpauth://totp/GitHub:me?secret=JBSW%20Y3DP%20EHPK%203PXP",
       "steam://JBSWY3DPEHPK3PXP",
     ]) {
       expect(isTotpSeed(seed)).toBe(true);
@@ -410,6 +412,11 @@ describe("isTotpSeed", () => {
       "JBSWY3DP0HPK3PXP",
       "not base32 because of 1 and 8",
       "otpauth://totp/GitHub:me",
+      "otpauth://totp/GitHub:me?secret=",
+      "otpauth://totp/GitHub:me?secret=%%%",
+      "otpauth://totp/GitHub:me?secret=0",
+      "otpauth://totp/GitHub:me?secret=JBSWY3DP0HPK3PXP",
+      "otpauth://totp/GitHub:me?secret=steam://JBSWY3DPEHPK3PXP",
       "otpauth://hotp/GitHub:me?secret=JBSWY3DPEHPK3PXP",
       "https://example.test/JBSWY3DPEHPK3PXP",
     ]) {
@@ -426,6 +433,13 @@ describe("isTotpSeed", () => {
     } catch (error) {
       expect((error as Error).message).not.toContain("nope");
     }
+    expect(() =>
+      parseFieldChange({
+        ref: "ref:x",
+        field: "totp",
+        value: "otpauth://totp/GitHub:me?secret=%%%",
+      }),
+    ).toThrow(expect.objectContaining({ code: "INVALID_TOTP", exitCode: 2 }));
     expect(parseFieldChange({ ref: "ref:x", field: "totp", value: "JBSWY3DPEHPK3PXP" }).field).toBe(
       "totp",
     );

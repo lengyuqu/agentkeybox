@@ -1,5 +1,8 @@
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
+
+import { lockSync } from "proper-lockfile";
 
 /** One line per access to a credential. Values, passwords and command arguments never appear. */
 export interface AuditTarget {
@@ -58,6 +61,25 @@ export function auditEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.AKB_AUDIT?.toLowerCase() !== "off";
 }
 
+/** Synchronous, bounded acquisition of the audit-only cross-process lock. */
+function lockAudit(file: string): () => void {
+  const end = performance.now() + 5000;
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    try {
+      // Dedicated lock: run completion can audit outside both the profile and run locks.
+      // The critical section is synchronous, so no async heartbeat/retry can run here.
+      // A generous stale interval recovers crashed writers; bounded waiting fails closed.
+      return lockSync(file, { realpath: false, stale: 60_000, retries: 0 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ELOCKED" || performance.now() >= end) {
+        throw error;
+      }
+      Atomics.wait(sleeper, 0, 0, 10);
+    }
+  }
+}
+
 /**
  * Append records to `<profile>/audit.log`. The log is rotated once at 5 MiB, keeping one
  * older file. Throws when the record cannot be written, so callers can decide what to do.
@@ -68,18 +90,23 @@ export function fileAudit(dir: string, now: () => Date = () => new Date()): Audi
     if (!auditEnabled()) {
       return;
     }
+    // Evaluate caller-provided serialization/clock code before taking the lock.
+    const line = JSON.stringify({ ts: now().toISOString(), ...record }) + "\n";
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const release = lockAudit(file);
     try {
-      if (statSync(file).size >= MAX_BYTES) {
-        renameSync(file, `${file}.1`);
+      try {
+        if (statSync(file).size >= MAX_BYTES) {
+          renameSync(file, `${file}.1`);
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          throw error;
+        }
       }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
+      appendFileSync(file, line, { mode: 0o600 });
+    } finally {
+      release();
     }
-    appendFileSync(file, JSON.stringify({ ts: now().toISOString(), ...record }) + "\n", {
-      mode: 0o600,
-    });
   };
 }
