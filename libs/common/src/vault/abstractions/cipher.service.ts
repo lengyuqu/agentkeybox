@@ -295,7 +295,7 @@ export abstract class CipherService implements UserKeyRotationDataProvider<Ciphe
   ): Promise<Record<CipherId, CipherData>>;
   abstract replace(ciphers: { [id: string]: CipherData }, userId: UserId): Promise<any>;
   abstract clear(userId?: string): Promise<void>;
-  abstract moveManyWithServer(ids: string[], folderId: string, userId: UserId): Promise<any>;
+  abstract moveManyWithServer(ids: string[], folderId: string | null, userId: UserId): Promise<any>;
   abstract delete(id: string | string[], userId: UserId): Promise<any>;
   abstract deleteWithServer(id: string, userId: UserId, asAdmin?: boolean): Promise<void>;
   abstract deleteManyWithServer(

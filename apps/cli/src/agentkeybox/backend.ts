@@ -13,6 +13,7 @@ import { UserId } from "@bitwarden/common/types/guid";
 import { CipherRepromptType, CipherType } from "@bitwarden/common/vault/enums";
 import { Cipher } from "@bitwarden/common/vault/models/domain/cipher";
 import { CipherView } from "@bitwarden/common/vault/models/view/cipher.view";
+import { FolderView } from "@bitwarden/common/vault/models/view/folder.view";
 import { ENCRYPTED_CIPHERS } from "@bitwarden/common/vault/services/key-state/ciphers.state";
 import { generate_ssh_key, import_ssh_key } from "@bitwarden/sdk-internal";
 
@@ -23,6 +24,13 @@ import { ConfigCommand } from "../platform/commands/config.command";
 import { ServiceContainer } from "../service-container/service-container";
 
 import { AuditRecord, auditField, AuditSink, auditSelector, AuditTarget, noAudit } from "./audit";
+import {
+  FolderInfo,
+  folderMetadata,
+  parseFolderSelection,
+  selectFolder,
+  validateFolderName,
+} from "./folders";
 import {
   assertionReply,
   clientData,
@@ -38,6 +46,7 @@ import { deadline, defaultPolicy, SessionPolicy } from "./policy";
 import {
   AkbError,
   credentialValue,
+  Item,
   metadata,
   normalizeUrl,
   parseSecretSpecsPayload,
@@ -66,6 +75,7 @@ import {
   newSshKeyView,
   parseExactRef,
   parseFieldChange,
+  parseMoveRefs,
   parseNewLogin,
   parseNewSshKey,
   SshKeyMaterial,
@@ -77,6 +87,8 @@ const AUDITED: readonly string[] = [
   "get",
   "resolve",
   "create",
+  "folder-create",
+  "move",
   "set",
   "delete",
   "restore",
@@ -84,6 +96,12 @@ const AUDITED: readonly string[] = [
   "register",
   "discard",
 ];
+
+function exactItemIds(refs: string[]): string[] | undefined {
+  return refs.length > 0 && refs.every((ref) => ref.startsWith("id:"))
+    ? refs.map((ref) => ref.slice(3))
+    : undefined;
+}
 
 /** One instance per process/profile: upstream secure storage uses process.env.BW_SESSION. */
 export class Backend {
@@ -125,12 +143,13 @@ export class Backend {
     return result;
   };
 
-  /** The synced vault as decrypted views, read only after a successful online sync. */
-  private async loadItems(
+  /** Select synced records before decrypting them. */
+  private async loadRecords(
     userId: UserId,
     trashed = false,
     ids?: readonly string[],
-  ): Promise<CipherView[]> {
+    folderId?: string | null,
+  ): Promise<Cipher[]> {
     const s = this.services;
     // Do not use getAllDecrypted's list cache: it can return [] on SDK errors,
     // which would misreport decryption failures as missing accounts. Decrypt the
@@ -154,14 +173,28 @@ export class Backend {
         : [...new Set(ids)].flatMap((id) =>
             Object.prototype.hasOwnProperty.call(encrypted, id) ? [encrypted[id]] : [],
           );
-    const records = data
+    return data
       .map((data) => new Cipher(data))
-      .filter((item) => (item.deletedDate != null) === trashed && !item.isPartial);
+      .filter(
+        (item) =>
+          (item.deletedDate != null) === trashed &&
+          !item.isPartial &&
+          (folderId === undefined || (item.folderId ?? null) === folderId),
+      );
+  }
+
+  private async loadItems(
+    userId: UserId,
+    trashed = false,
+    ids?: readonly string[],
+    folderId?: string | null,
+  ): Promise<CipherView[]> {
+    const records = await this.loadRecords(userId, trashed, ids, folderId);
     const items: CipherView[] = [];
     try {
       for (const record of records) {
         this.signal?.throwIfAborted();
-        items.push(await s.cipherService.decrypt(record, userId));
+        items.push(await this.services.cipherService.decrypt(record, userId));
       }
     } catch {
       this.signal?.throwIfAborted();
@@ -171,6 +204,79 @@ export class Backend {
       );
     }
     return items;
+  }
+
+  private async loadFolders(userId: UserId): Promise<Map<string, FolderInfo>> {
+    const folders = await firstValueFrom(
+      this.services.folderService.folderViews$(userId).pipe(timeout(5000)),
+    ).catch(() => {
+      throw new AkbError("FOLDERS_UNAVAILABLE", "Synced folders could not be loaded.", 8);
+    });
+    return new Map(folders.filter(({ id }) => id).map(({ id, name }) => [id, { id, name }]));
+  }
+
+  private async createFolder(
+    name: string,
+    folders: Map<string, FolderInfo>,
+    userId: UserId,
+    target: AuditTarget,
+  ) {
+    if ([...folders.values()].some((folder) => folder.name === name)) {
+      throw new AkbError("FOLDER_EXISTS", "A folder with this name already exists.", 6);
+    }
+    const s = this.services;
+    const key = await firstValueFrom(s.keyService.userKey$(userId));
+    if (!key) {
+      throw new AkbError("VAULT_LOCKED", "Run akb auth unlock in your terminal.", 4);
+    }
+    const view = new FolderView();
+    view.name = name;
+    try {
+      requireActiveScreen(await this.readScreen());
+      const folder = await s.folderService.encrypt(view, key);
+      const saved = await s.folderApiService.save(folder, userId);
+      if (!saved?.id) {
+        throw new Error("No folder was returned");
+      }
+      target.folder_id = saved.id;
+      return { id: saved.id, name, created: true };
+    } catch (error) {
+      throw writeFailure(error);
+    }
+  }
+
+  private async moveItems(
+    refs: string[],
+    folderId: string | null,
+    folders: Map<string, FolderInfo> | undefined,
+    userId: UserId,
+    targets: AuditTarget[],
+  ) {
+    const ids = exactItemIds(refs);
+    // Imports have native IDs even when they have no AKB reference. The folder assignment
+    // can be changed using encrypted records, since the folder ID is an unencrypted field.
+    const items: Item[] = ids
+      ? (await this.loadRecords(userId, false, ids)).map(({ id, folderId }) => ({ id, folderId }))
+      : await this.loadItems(userId);
+    const selected = refs.map((ref, index) => {
+      const item = selectItem(items, ref);
+      Object.assign(targets[index], { id: item.id, folder_id: folderId });
+      return item;
+    });
+    const changes = [
+      ...new Set(
+        selected.filter((item) => (item.folderId ?? null) !== folderId).map(({ id }) => id),
+      ),
+    ];
+    if (changes.length > 0) {
+      requireActiveScreen(await this.readScreen());
+      try {
+        await this.services.cipherService.moveManyWithServer(changes, folderId, userId);
+      } catch (error) {
+        throw writeFailure(error);
+      }
+    }
+    return { moved: changes.length, ids: changes, ...folderMetadata(folderId, folders) };
   }
 
   /** Generated secrets are made here and returned to nobody: they are only stored. */
@@ -187,21 +293,20 @@ export class Backend {
     });
   }
 
-  private async create(items: CipherView[], login: NewLogin, userId: UserId): Promise<unknown> {
+  private async create(items: CipherView[], login: NewLogin, userId: UserId, folderId?: string) {
     assertReferenceFree(items, login.ref);
     const password = login.generate
       ? await this.generatePassword(login.length)
       : (login.password as string);
     try {
-      const created = await this.services.cipherService.createWithServer(
-        newLoginView(login, password),
-        userId,
-      );
+      const view = newLoginView(login, password);
+      view.folderId = folderId;
+      const created = await this.services.cipherService.createWithServer(view, userId);
       if (!created?.id) {
         throw new Error("No item was returned");
       }
       // The reply describes the item. It never contains the password, generated or given.
-      return { ...metadata(created), created: true };
+      return { ...metadata(created), folder_id: created.folderId ?? null, created: true };
     } catch (error) {
       throw writeFailure(error);
     }
@@ -235,21 +340,20 @@ export class Backend {
     }
   }
 
-  private async createSsh(items: CipherView[], key: NewSshKey, userId: UserId): Promise<unknown> {
+  private async createSsh(items: CipherView[], key: NewSshKey, userId: UserId, folderId?: string) {
     assertReferenceFree(items, key.ref);
     const material = key.generate
       ? this.generateSshKey()
       : this.importSshKey(key.privateKey as string);
     try {
-      const created = await this.services.cipherService.createWithServer(
-        newSshKeyView(key, material),
-        userId,
-      );
+      const view = newSshKeyView(key, material);
+      view.folderId = folderId;
+      const created = await this.services.cipherService.createWithServer(view, userId);
       if (!created?.id) {
         throw new Error("No item was returned");
       }
       // The reply describes the item. It never contains the private key.
-      return { ...metadata(created), created: true };
+      return { ...metadata(created), folder_id: created.folderId ?? null, created: true };
     } catch (error) {
       throw writeFailure(error);
     }
@@ -836,6 +940,14 @@ export class Backend {
     this.signal?.throwIfAborted();
   }
 
+  private async finishAccess(result: unknown): Promise<unknown> {
+    // The desktop can lock while the network request or decryption is in flight.
+    requireActiveScreen(await this.readScreen());
+    this.signal?.throwIfAborted();
+    this.accessedAt = Date.now();
+    return result;
+  }
+
   private async access(
     request: Request,
     state: AuthenticationStatus,
@@ -846,6 +958,12 @@ export class Backend {
     // Reject malformed requests before spending a network sync on them.
     const secretSpecs =
       request.operation === "resolve" ? parseSecretSpecsPayload(a.specs) : undefined;
+    const folderSelection = ["create", "list", "move"].includes(request.operation)
+      ? parseFolderSelection(a, request.operation === "move")
+      : undefined;
+    const newFolder =
+      request.operation === "folder-create" ? validateFolderName(a.name) : undefined;
+    const moveRefs = request.operation === "move" ? parseMoveRefs(a.refs) : undefined;
     const url = request.operation === "list" ? normalizeUrl(a.url) : undefined;
     const trashed = request.operation === "list" && a.trashed === "1";
     if (trashed && url) {
@@ -868,7 +986,11 @@ export class Backend {
     const revived = request.operation === "restore" ? parseExactRef(a.ref) : undefined;
     const passkey = request.operation === "assert" ? parsePasskeyRequest(a) : undefined;
     const registration = request.operation === "register" ? parsePasskeyRegistration(a) : undefined;
-    if (doomed || revived) {
+    if (moveRefs) {
+      targets.push(...moveRefs.map((ref) => ({ ref: auditSelector(ref) })));
+    } else if (newFolder !== undefined) {
+      targets.push({});
+    } else if (doomed || revived) {
       targets.push({ ref: auditSelector((doomed ?? revived) as string) });
     } else if (passkey || registration) {
       const asked = (passkey ?? registration) as PasskeyRequest;
@@ -908,6 +1030,28 @@ export class Backend {
     if (!account) {
       throw new AkbError("AUTH_REQUIRED", "Log in again.", 3);
     }
+    const needsFolders =
+      typeof folderSelection === "string" ||
+      request.operation === "folders" ||
+      newFolder !== undefined;
+    const folders = needsFolders ? await this.loadFolders(account.id) : undefined;
+    const folderId =
+      typeof folderSelection === "string"
+        ? selectFolder(folders!, folderSelection).id
+        : folderSelection;
+    if (request.operation === "folders") {
+      return this.finishAccess([...folders!.values()]);
+    }
+    if (newFolder !== undefined) {
+      return this.finishAccess(
+        await this.createFolder(newFolder, folders!, account.id, targets[0]),
+      );
+    }
+    if (moveRefs) {
+      return this.finishAccess(
+        await this.moveItems(moveRefs, folderId ?? null, folders, account.id, targets),
+      );
+    }
     const directRef =
       doomed ??
       passkey?.ref ??
@@ -915,20 +1059,28 @@ export class Backend {
       change?.ref ??
       (["show", "get"].includes(request.operation) ? a.ref : undefined);
     const refs = secretSpecs?.map((spec) => spec.ref) ?? (directRef ? [directRef] : []);
-    const ids =
-      refs.length > 0 && refs.every((ref) => ref.startsWith("id:"))
-        ? refs.map((ref) => ref.slice(3))
-        : undefined;
+    const ids = exactItemIds(refs);
     const items =
-      request.operation === "discard" ? [] : await this.loadItems(account.id, trashed, ids);
+      request.operation === "discard"
+        ? []
+        : await this.loadItems(
+            account.id,
+            trashed,
+            ids,
+            request.operation === "list" ? folderId : undefined,
+          );
     let result: unknown;
     if (request.operation === "list") {
       // Upstream's matcher applies the vault's equivalent-domain and URI match rules. It is
       // given our explicitly decrypted items rather than its list cache (see above).
       const matched = url ? await s.cipherService.filterCiphersForUrl(items, url) : items;
+      const matchedFolders =
+        folders ??
+        (matched.some((item) => item.folderId) ? await this.loadFolders(account.id) : undefined);
       result = matched
         .map((item) => ({
           ...metadata(item),
+          ...folderMetadata(item.folderId, matchedFolders),
           ...(trashed ? { deleted_at: new Date(item.deletedDate as Date).toISOString() } : {}),
         }))
         .filter(
@@ -956,11 +1108,19 @@ export class Backend {
         targets[index].id = selectItem(items, spec.ref).id;
       });
     } else if (newSshKey) {
-      result = await this.createSsh(items, newSshKey, account.id);
-      targets[0].id = (result as { id: string }).id;
+      const created = await this.createSsh(items, newSshKey, account.id, folderId ?? undefined);
+      targets[0].id = created.id;
+      if (created.folder_id) {
+        targets[0].folder_id = created.folder_id;
+      }
+      result = { ...created, ...folderMetadata(created.folder_id, folders) };
     } else if (newLogin) {
-      result = await this.create(items, newLogin, account.id);
-      targets[0].id = (result as { id: string }).id;
+      const created = await this.create(items, newLogin, account.id, folderId ?? undefined);
+      targets[0].id = created.id;
+      if (created.folder_id) {
+        targets[0].folder_id = created.folder_id;
+      }
+      result = { ...created, ...folderMetadata(created.folder_id, folders) };
     } else if (change) {
       result = await this.set(items, change, account.id);
       targets[0].id = (result as { id: string }).id;
@@ -970,7 +1130,8 @@ export class Backend {
         targets[0].id = item.id;
       }
       if (request.operation === "show") {
-        result = metadata(item);
+        const itemFolders = item.folderId ? await this.loadFolders(account.id) : undefined;
+        result = { ...metadata(item), ...folderMetadata(item.folderId, itemFolders) };
       } else {
         const read = await credentialValue(item, a.field, this.totp, 0);
         result = {
@@ -981,10 +1142,6 @@ export class Backend {
         };
       }
     }
-    // The Mac can lock while the network request or decryption is in flight.
-    requireActiveScreen(await this.readScreen());
-    this.signal?.throwIfAborted();
-    this.accessedAt = Date.now();
-    return result;
+    return this.finishAccess(result);
   }
 }

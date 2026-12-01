@@ -1058,11 +1058,14 @@ try {
       "akb_status",
       "akb_find",
       "akb_show",
+      "akb_folders",
       "akb_run",
       "akb_passkey_assert",
       "akb_passkey_create",
       "akb_passkey_discard",
       "akb_create",
+      "akb_folder_create",
+      "akb_move",
       "akb_rotate",
       "akb_restore",
       "akb_delete",
@@ -1128,7 +1131,7 @@ try {
   );
   assert.deepEqual(
     readOnly.replies.get(1).result.tools.map((tool) => tool.name),
-    ["akb_status", "akb_find", "akb_show", "akb_run", "akb_passkey_assert"],
+    ["akb_status", "akb_find", "akb_show", "akb_folders", "akb_run", "akb_passkey_assert"],
   );
   assert.equal(readOnly.replies.get(2).error.code, -32602);
   assert.equal(
@@ -1137,6 +1140,96 @@ try {
     "A refused delete left the item in place",
   );
   pass("the MCP server finds, runs with redaction, writes only generated values, and leaks none");
+
+  const folderName = "AKB Folder Fixtures/Imported";
+  const destination = (await akb(["folder", "create", folderName, "--json"])).json.data;
+  assert.equal(destination.name, folderName);
+  assert.ok(
+    (await akb(["folder", "list", "--json"])).json.data.some(
+      (folder) => folder.id === destination.id && folder.name === folderName,
+    ),
+  );
+  const placed = (
+    await akb([
+      "item",
+      "create",
+      "--name",
+      "AKB Folder Fixture Placed",
+      "--ref",
+      "test/folder-placed",
+      "--folder",
+      `id:${destination.id}`,
+      "--generate-password",
+      "--json",
+    ])
+  ).json.data;
+  assert.equal(placed.folder_id, destination.id);
+  assert.equal(placed.folder_name, folderName);
+  const filed = (await akb(["account", "list", "--folder", folderName, "--json"])).json.data;
+  assert.deepEqual(
+    filed.map((entry) => entry.id),
+    [placed.id],
+  );
+  pass("CLI creates folders, assigns new items and filters by folder");
+
+  const importedName = "AKB Folder Fixture Browser Import";
+  const manualName = "AKB Folder Fixture Manually Created";
+  const withoutReference = (name) => ({
+    ...seed,
+    name: encrypt(Buffer.from(name), userKey),
+    fields: [],
+  });
+  await api(
+    "/api/ciphers/import",
+    {
+      ciphers: [withoutReference(importedName)],
+      folders: [],
+      folderRelationships: [],
+    },
+    token,
+  );
+  const manual = await api("/api/ciphers", withoutReference(manualName), token);
+  const unfiled = (
+    await akb(["account", "list", "--unfiled", "--search", "AKB Folder Fixture", "--json"])
+  ).json.data;
+  const imported = unfiled.find((entry) => entry.name === importedName);
+  assert.ok(imported?.id, "The browser import is visible after sync");
+  assert.equal(imported.ref, undefined);
+  assert.equal(unfiled.find((entry) => entry.id === manual.id)?.ref, undefined);
+  assert.equal(unfiled.length, 2, "Both existing items were found by their native IDs");
+
+  const importRefs = [imported.id, manual.id].map((id) => `id:${id}`);
+  const refiled = await mcp([
+    initialize,
+    toolCall(1, "akb_folder_create", { name: "AKB Folder Fixtures/Classified" }),
+    toolCall(2, "akb_move", { refs: importRefs, folder: "AKB Folder Fixtures/Classified" }),
+    toolCall(3, "akb_find", { folder: "AKB Folder Fixtures/Classified" }),
+    toolCall(4, "akb_show", { ref: importRefs[0] }),
+  ]);
+  const classifiedFolder = toolBody(refiled.replies.get(1));
+  assert.equal(classifiedFolder.created, true);
+  const moved = toolBody(refiled.replies.get(2));
+  assert.equal(moved.moved, 2);
+  assert.equal(moved.folder_id, classifiedFolder.id);
+  assert.deepEqual(
+    toolBody(refiled.replies.get(3))
+      .map((entry) => entry.id)
+      .sort(),
+    [imported.id, manual.id].sort(),
+  );
+  const classified = toolBody(refiled.replies.get(4));
+  assert.equal(classified.folder_name, "AKB Folder Fixtures/Classified");
+  assert.equal(classified.ref, undefined);
+  for (const ref of importRefs) {
+    const value = await akb(["credential", "get", ref, "--field", "password", "--raw"]);
+    assert.ok(value.stdout === secret, "Reclassification preserves the original credential");
+  }
+  const cleared = (await akb(["item", "move", ...importRefs, "--unfiled", "--json"])).json.data;
+  assert.equal(cleared.moved, 2);
+  assert.equal(cleared.folder_id, null);
+  const afterClear = (await akb(["account", "show", importRefs[0], "--json"])).json.data;
+  assert.equal(afterClear.folder_id, null, "Folder removal survives online sync");
+  pass("MCP reclassifies browser imports and manual items by ID; CLI removes folder assignments");
 
   let blockedSyncClosed;
   interceptVaultRequest = (request, response, url) => {
@@ -1512,7 +1605,17 @@ try {
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
-  for (const op of ["get", "resolve", "run", "create", "set", "delete", "assert"]) {
+  for (const op of [
+    "get",
+    "resolve",
+    "run",
+    "create",
+    "folder-create",
+    "move",
+    "set",
+    "delete",
+    "assert",
+  ]) {
     assert.ok(
       audited.some((entry) => entry.op === op && entry.outcome === "ok"),
       `audit log has a successful ${op}`,
