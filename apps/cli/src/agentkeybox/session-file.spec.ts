@@ -30,7 +30,9 @@ describe("file session store", () => {
     expect(fileSession(dir, "read")).toBe(key);
   });
 
-  it("writes the key with private permissions", () => {
+  // This file store only exists on Linux, and Windows reports POSIX mode 0666 for any new file;
+  // private access there comes from the profile DACL the native helper checks.
+  (process.platform === "win32" ? it.skip : it)("writes the key with private permissions", () => {
     const dir = tempDir();
     fileSession(dir, "save", key);
     expect(fs.statSync(sessionFilePath(dir)).mode & 0o777).toBe(0o600);

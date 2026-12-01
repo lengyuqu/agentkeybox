@@ -48,14 +48,19 @@ describe("pending passkey record", () => {
     expect(loadPendingPasskey(dir)).toBeUndefined();
   });
 
-  it("writes the record with private permissions", () => {
-    const dir = tempDir();
-    savePendingPasskey(dir, {
-      cipher_id: "c1",
-      credential_id: "cred-1",
-      created_at: "2026-11-26T00:00:00.000Z",
-    });
-    const mode = fs.statSync(pendingPasskeyPath(dir)).mode & 0o777;
-    expect(mode).toBe(0o600);
-  });
+  // Windows reports POSIX mode 0666 for any new file; private access there comes from the
+  // profile DACL the native helper checks.
+  (process.platform === "win32" ? it.skip : it)(
+    "writes the record with private permissions",
+    () => {
+      const dir = tempDir();
+      savePendingPasskey(dir, {
+        cipher_id: "c1",
+        credential_id: "cred-1",
+        created_at: "2026-11-26T00:00:00.000Z",
+      });
+      const mode = fs.statSync(pendingPasskeyPath(dir)).mode & 0o777;
+      expect(mode).toBe(0o600);
+    },
+  );
 });
