@@ -1218,7 +1218,7 @@ export class CipherService implements CipherServiceAbstraction {
     await this.clearCache(userId);
   }
 
-  async moveManyWithServer(ids: string[], folderId: string, userId: UserId): Promise<any> {
+  async moveManyWithServer(ids: string[], folderId: string | null, userId: UserId): Promise<void> {
     await this.clearCache(userId);
     await this.cipherSdkService.moveManyWithServer(ids, folderId, userId);
   }

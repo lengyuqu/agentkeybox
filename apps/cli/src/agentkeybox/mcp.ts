@@ -53,6 +53,11 @@ const REF = {
   description: "Exact reference: ref:<name> or id:<uuid>.",
 } as const;
 
+const FOLDER = {
+  type: ["string", "null"],
+  description: "Exact folder name or id:<uuid>. Use null for unfiled.",
+};
+
 function invalid(message: string): AkbError {
   return new AkbError("INVALID_ARGUMENT", message, 2);
 }
@@ -66,6 +71,14 @@ function text(input: Json, key: string, required = false): string | undefined {
     throw invalid(`Provide ${key} as a non-empty string.`);
   }
   return value;
+}
+
+function folderArguments(input: Json): Record<string, string> {
+  if (input.folder === null) {
+    return { unfiled: "1" };
+  }
+  const folder = text(input, "folder");
+  return folder === undefined ? {} : { folder };
 }
 
 function whole(input: Json, key: string): string | undefined {
@@ -118,12 +131,13 @@ const TOOLS: Tool[] = [
   {
     name: "akb_find",
     description:
-      "Find logins without seeing their credentials. Give a url (a domain or address) to get the logins for that site, and/or a search text matching name, reference or username. Each result lists the credential fields it has.",
+      "Find items by site, text or folder. Results include the item ID, folder and available credential fields. Use folder: null to find imports and other items that still need filing.",
     inputSchema: {
       type: "object",
       properties: {
         url: { type: "string", description: "A domain or address, for example github.com." },
         search: { type: "string", description: "Matches name, reference or username." },
+        folder: FOLDER,
         trashed: {
           type: "boolean",
           description: "List deleted logins instead (with search, not url), to restore one.",
@@ -139,15 +153,23 @@ const TOOLS: Tool[] = [
       return deps.perform("list", {
         ...(url === undefined ? {} : { url }),
         ...(search === undefined ? {} : { search }),
+        ...folderArguments(input),
         ...(input.trashed === true ? { trashed: "1" } : {}),
       });
     },
   },
   {
     name: "akb_show",
-    description: "Describe one login: its fields and addresses, never their values.",
+    description:
+      "Describe an item's folder, fields and addresses. Use its ID for an imported item.",
     inputSchema: { type: "object", properties: { ref: REF }, required: ["ref"] },
     call: (input, deps) => deps.perform("show", { ref: text(input, "ref", true) as string }),
+  },
+  {
+    name: "akb_folders",
+    description: "List personal vault folders and their IDs.",
+    inputSchema: { type: "object", properties: {} },
+    call: (_input, deps) => deps.perform("folders"),
   },
   {
     name: "akb_run",
@@ -322,6 +344,7 @@ const TOOLS: Tool[] = [
           description: "Default login. ssh takes no username, urls or length.",
         },
         username: { type: "string" },
+        folder: FOLDER,
         urls: { type: "array", maxItems: 16, items: { type: "string" } },
         length: { type: "integer", minimum: 8, maximum: 128, description: "Default 24." },
       },
@@ -338,6 +361,7 @@ const TOOLS: Tool[] = [
       }
       const username = text(input, "username");
       const length = whole(input, "length");
+      const destination = folderArguments(input);
       if (type === "ssh") {
         if (username !== undefined || urls.length > 0 || length !== undefined) {
           throw invalid("Username, urls and length are for logins.");
@@ -347,6 +371,7 @@ const TOOLS: Tool[] = [
           name: text(input, "name", true) as string,
           ref: text(input, "ref", true) as string,
           generate: "1",
+          ...destination,
         });
       }
       return deps.perform("create", {
@@ -354,9 +379,45 @@ const TOOLS: Tool[] = [
         ref: text(input, "ref", true) as string,
         urls: JSON.stringify(urls),
         generate: "1",
+        ...destination,
         ...(username === undefined ? {} : { username }),
         ...(length === undefined ? {} : { length }),
       });
+    },
+  },
+  {
+    name: "akb_folder_create",
+    description: "Create a personal folder in the vault.",
+    write: true,
+    inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+    call: (input, deps) =>
+      deps.perform("folder-create", { name: text(input, "name", true) as string }),
+  },
+  {
+    name: "akb_move",
+    description:
+      "Move existing items into a personal folder, or use folder: null to unfile them. Imports and manually created items can be moved by ID.",
+    write: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        refs: { type: "array", items: REF, minItems: 1 },
+        folder: FOLDER,
+      },
+      required: ["refs", "folder"],
+    },
+    call: (input, deps) => {
+      if (
+        !Array.isArray(input.refs) ||
+        !input.refs.length ||
+        input.refs.some((ref) => typeof ref !== "string")
+      ) {
+        throw invalid("Provide exact item references as a non-empty list.");
+      }
+      if (input.folder === undefined) {
+        throw invalid("Provide the destination folder, or null to unfile.");
+      }
+      return deps.perform("move", { refs: JSON.stringify(input.refs), ...folderArguments(input) });
     },
   },
   {

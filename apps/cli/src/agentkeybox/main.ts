@@ -122,15 +122,22 @@ account
   .command("list")
   .option("--search <text>", "Match name, reference or username")
   .option("--url <url>", "Only logins that match this address, using the vault's domain rules")
+  .option("--folder <folder>", "Match an exact folder name or id:<uuid>")
+  .option("--unfiled", "Match items outside a folder")
   .option("--trashed", "List deleted logins instead, so one can be restored")
   .action((options) =>
     send("list", {
       ...(options.search ? { search: options.search } : {}),
       ...(options.url === undefined ? {} : { url: options.url }),
+      ...(options.folder === undefined ? {} : { folder: options.folder }),
+      ...(options.unfiled ? { unfiled: "1" } : {}),
       ...(options.trashed ? { trashed: "1" } : {}),
     }),
   );
 account.command("show <ref>").action((ref: string) => send("show", { ref }));
+const folder = program.command("folder").description("Browse and create personal vault folders");
+folder.command("list").action(() => send("folders"));
+folder.command("create <name>").action((name: string) => send("folder-create", { name }));
 program
   .command("credential")
   .command("get <ref>")
@@ -226,7 +233,7 @@ program
   .description(
     "Serve AgentKeybox to an AI agent over MCP (standard input and output). No tool returns a credential value.",
   )
-  .option("--read-only", "Offer only discovery and run; no create, rotate or delete")
+  .option("--read-only", "Offer discovery and credential use without vault write tools")
   .action(async (options: { readOnly?: boolean }) => {
     const profile: string = program.opts().profile;
     const audit = fileAudit(profileDirectory(profile));
@@ -257,6 +264,7 @@ item
   .requiredOption("--name <name>", "Item name")
   .requiredOption("--ref <name>", "Reference for ref:<name>; must not be used by another item")
   .option("--type <type>", "Item type: login (default) or ssh", "login")
+  .option("--folder <folder>", "Place the item in an existing folder by exact name or id:<uuid>")
   .option("--username <username>")
   .option(
     "--url <url>",
@@ -298,6 +306,7 @@ item
         type: "ssh",
         name: options.name,
         ref: options.ref,
+        ...(options.folder === undefined ? {} : { folder: options.folder }),
         ...(options.privateKeyStdin ? { privateKey: await readValue() } : {}),
         ...(options.generateKey ? { generate: "1" } : {}),
       });
@@ -319,6 +328,7 @@ item
     await send("create", {
       name: options.name,
       ref: options.ref,
+      ...(options.folder === undefined ? {} : { folder: options.folder }),
       urls: JSON.stringify(options.url),
       ...(options.username === undefined ? {} : { username: options.username }),
       ...(options.passwordStdin ? { password: await readValue() } : {}),
@@ -345,6 +355,18 @@ item
       ...(options.length === undefined ? {} : { length: options.length }),
     });
   });
+item
+  .command("move <refs...>")
+  .description("Move items by exact id: or ref: into a personal folder")
+  .option("--folder <folder>", "Destination by exact folder name or id:<uuid>")
+  .option("--unfiled", "Remove the folder assignment")
+  .action((refs: string[], options) =>
+    send("move", {
+      refs: JSON.stringify(refs),
+      ...(options.folder === undefined ? {} : { folder: options.folder }),
+      ...(options.unfiled ? { unfiled: "1" } : {}),
+    }),
+  );
 item
   .command("restore <ref>")
   .description("Bring a deleted login back from the trash. Needs an exact ref.")

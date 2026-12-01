@@ -1,7 +1,8 @@
 ---
 name: agentkeybox
-version: 0.1.0
-description: 通过 AgentKeybox (akb) CLI 或 MCP 安全使用 Vaultwarden 保险库中的凭据、SSH 密钥、TOTP 与通行密钥。当任务需要用保险库里的密码/令牌跑命令、查找账号、读取 TOTP、新建或轮换凭据与 SSH 密钥、用 passkey 登录、配置或排查 akb 时使用。核心约束：凭据值绝不进入 agent 上下文或对话记录，优先用 run 注入。适用于本仓库源码构建场景；不适用于实现 Bitwarden 客户端源码功能或通用 vault 产品咨询。
+description: 通过 AgentKeybox (akb) CLI 或 MCP 安全使用 Vaultwarden 保险库中的凭据、SSH 密钥、TOTP 与通行密钥。当任务需要用保险库里的密码/令牌跑命令、查找账号、按文件夹整理导入条目、读取 TOTP、新建或轮换凭据与 SSH 密钥、用 passkey 登录、配置或排查 akb 时使用。核心约束：凭据值绝不进入 agent 上下文或对话记录，优先用 run 注入。适用于本仓库源码构建场景；不适用于实现 Bitwarden 客户端源码功能或通用 vault 产品咨询。
+metadata:
+  version: "0.1.0"
 ---
 
 # AgentKeybox (akb)
@@ -44,6 +45,7 @@ Windows 上若读取报 `akb-credentials.exe` 相关失败，需带助手重新�
 ## 决策树：该用哪个接口
 
 - **只是找账号、看有哪些字段** → `account list` / `account show`（只返回元数据，无值）
+- **为导入或手建条目归类** → 查阅 [文件夹命令](references/commands.md#文件夹)，用条目 ID 移动分类范围内的条目
 - **用凭据执行命令（最常见）** → `run`，值注入环境变量，输出自动打码
 - **人要手动复制一个值** → 让人在终端自己跑 `credential get`，agent 不代劳
 - **代码里要集成、不想拼命令行** → `akb mcp`，通过 MCP 工具调用（`akb_run` 是唯一使用值的工具）
@@ -152,7 +154,7 @@ printf '%s' "$NEW" | ./akb --profile home item set ref:github/ci --field passwor
 { "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["mcp"] } } }
 ```
 
-工具：`akb_status`、`akb_find`、`akb_show`、`akb_run`、`akb_passkey_assert`、`akb_passkey_create`、`akb_passkey_discard`、`akb_create`、`akb_rotate`、`akb_restore`、`akb_delete`。没有任何工具返回字段值；`--read-only` 只提供前五个中的只读集。写入工具忽略传入的 `password` 之类字段。
+工具及参数见 [MCP 命令参考](references/commands.md#mcp)。`--read-only` 提供发现、凭据注入和通行密钥签名。写入工具忽略传入的 `password` 之类字段。
 
 ## 审计
 

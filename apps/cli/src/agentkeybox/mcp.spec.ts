@@ -80,6 +80,8 @@ describe("MCP tools", () => {
         "akb_run",
         "akb_passkey_create",
         "akb_create",
+        "akb_folder_create",
+        "akb_move",
         "akb_rotate",
         "akb_restore",
         "akb_delete",
@@ -89,6 +91,7 @@ describe("MCP tools", () => {
       "akb_status",
       "akb_find",
       "akb_show",
+      "akb_folders",
       "akb_run",
       "akb_passkey_assert",
     ]);
@@ -97,6 +100,13 @@ describe("MCP tools", () => {
       deps({ readOnly: true }),
     );
     expect(refused).toMatchObject({ error: { code: -32602 } });
+    for (const name of ["akb_move", "akb_folder_create"]) {
+      const readOnly = deps({ readOnly: true });
+      expect(await handleMessage(call(name, {}), readOnly)).toMatchObject({
+        error: { code: -32602 },
+      });
+      expect(readOnly.perform).not.toHaveBeenCalled();
+    }
   });
 
   it("has no tool that returns a credential value", () => {
@@ -111,6 +121,33 @@ describe("MCP tools", () => {
     expect(d.perform).toHaveBeenLastCalledWith("list", { url: "github.com", search: "ci" });
     await result(d, "akb_show", { ref: "ref:github/ci" });
     expect(d.perform).toHaveBeenLastCalledWith("show", { ref: "ref:github/ci" });
+  });
+
+  it("offers folders and filters imported items by their folder", async () => {
+    const d = deps({ readOnly: true });
+    await result(d, "akb_folders", {});
+    expect(d.perform).toHaveBeenLastCalledWith("folders");
+    await result(d, "akb_find", { folder: null });
+    expect(d.perform).toHaveBeenLastCalledWith("list", { unfiled: "1" });
+    await result(d, "akb_find", { folder: "SSH", search: "deploy" });
+    expect(d.perform).toHaveBeenLastCalledWith("list", { folder: "SSH", search: "deploy" });
+  });
+
+  it("creates folders and moves imported IDs as one operation", async () => {
+    const d = deps();
+    const refs = ["id:browser-import", "id:manual"];
+    await result(d, "akb_folder_create", { name: "SSH" });
+    expect(d.perform).toHaveBeenLastCalledWith("folder-create", { name: "SSH" });
+    await result(d, "akb_move", { refs, folder: "SSH" });
+    expect(d.perform).toHaveBeenLastCalledWith("move", {
+      refs: JSON.stringify(refs),
+      folder: "SSH",
+    });
+    await result(d, "akb_move", { refs, folder: null });
+    expect(d.perform).toHaveBeenLastCalledWith("move", {
+      refs: JSON.stringify(refs),
+      unfiled: "1",
+    });
   });
 
   it("creates a passkey only from what a site sends, and is a writing tool", async () => {
@@ -216,6 +253,9 @@ describe("MCP tools", () => {
       ["akb_show", {}],
       ["akb_show", { ref: 5 }],
       ["akb_find", { url: "" }],
+      ["akb_find", { folder: 5 }],
+      ["akb_move", { refs: ["id:imported"] }],
+      ["akb_move", { refs: [], folder: "SSH" }],
       ["akb_create", { name: "x", ref: "r", urls: "not a list" }],
       ["akb_create", { name: "x", ref: "r", length: "32" }],
       ["akb_run", { env: [], command: ["x"] }],

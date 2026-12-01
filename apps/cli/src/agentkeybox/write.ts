@@ -269,6 +269,19 @@ export function parseExactRef(ref: string | undefined): string {
   return ref;
 }
 
+export function parseMoveRefs(payload: string | undefined): string[] {
+  let refs: unknown;
+  try {
+    refs = JSON.parse(payload ?? "");
+  } catch {
+    throw invalid("Provide a list of exact item references.");
+  }
+  if (!Array.isArray(refs) || !refs.length || refs.some((ref) => typeof ref !== "string")) {
+    throw invalid("Provide a list of exact item references.");
+  }
+  return refs.map(parseExactRef);
+}
+
 /**
  * Change one field of an existing item and leave every other part of it as it is. The item
  * is written back through the upstream SDK, which owns the data model.

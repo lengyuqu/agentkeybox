@@ -10,6 +10,8 @@ export interface AuditTarget {
   ref?: string;
   /** The vault item that answered it. */
   id?: string;
+  /** The created or destination folder ID. Null means unfiled. */
+  folder_id?: string | null;
   field?: string;
   /** For `assert`: the site the sign-in was for, reduced to its origin. */
   origin?: string;

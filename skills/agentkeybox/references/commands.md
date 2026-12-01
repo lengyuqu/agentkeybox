@@ -4,7 +4,7 @@
 
 ## 顶层命令
 
-`status` · `sync` · `config server <url>` · `auth` · `account` · `credential` · `run` · `passkey` · `item` · `session` · `mcp`
+`status` · `sync` · `config server <url>` · `auth` · `account` · `folder` · `credential` · `run` · `passkey` · `item` · `session` · `mcp`
 
 ## 认证与配置
 
@@ -20,12 +20,28 @@
 
 ## 发现（不返回字段值）
 
-| 命令                 | 参数                                        | 说明                                                                                                                     |
-| -------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `account list`       | `--search <text>` `--url <url>` `--trashed` | 只返回元数据。`--search` 匹配名称/引用/用户名；`--url` 用保险库域名规则匹配；`--trashed` 列回收站（不能与 `--url` 同用） |
-| `account show <ref>` | —                                           | 描述字段与域名、passkey rp id、`credential_fields`，不含值                                                               |
+| 命令                 | 参数                                                                        | 说明                                                    |
+| -------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `account list`       | `--search <text>` `--url <url>` `--trashed` `--folder <folder>` `--unfiled` | 返回名称、引用、用户名、地址和文件夹元数据              |
+| `account show <ref>` | —                                                                           | 查看文件夹、域名、通行密钥 RP ID 和 `credential_fields` |
 
 引用格式：`id:<UUID>` 或 `ref:<精确名称>`。`ref` 对应 `agentkeybox.ref` 自定义字段；重复引用报 `AMBIGUOUS_MATCH`，用 `id:` 消歧。名称片段/裸词报 `INVALID_REFERENCE`。
+
+`--search` 匹配名称、引用或用户名，`--url` 使用保险库域名规则。`--trashed` 列回收站，与 `--url` 互斥。
+
+## 文件夹
+
+| 命令                                    | 用途                     |
+| --------------------------------------- | ------------------------ |
+| `folder list`                           | 查看个人文件夹名称和 ID  |
+| `folder create <name>`                  | 创建个人文件夹           |
+| `account list --folder <folder>`        | 按文件夹筛选             |
+| `account list --unfiled`                | 找到尚未分配文件夹的条目 |
+| `item create --folder <folder> …`       | 将新条目保存至已有文件夹 |
+| `item move <refs...> --folder <folder>` | 将所选条目归入同一文件夹 |
+| `item move <refs...> --unfiled`         | 解除所选条目的目录归属   |
+
+文件夹可用精确名称或 `id:<文件夹UUID>`，同名时用 ID。浏览器导入和手动创建的条目可以通过 `account list` 返回的原生 ID 移动。分类时根据文件夹、名称、地址和可用字段判断用途。
 
 ## 凭据
 
@@ -102,11 +118,12 @@
 
 ## MCP
 
-`akb mcp [--read-only]` — stdio 服务。工具：`akb_status` / `akb_find` / `akb_show` / `akb_run` / `akb_passkey_assert` / `akb_passkey_create` / `akb_passkey_discard` / `akb_create` / `akb_rotate` / `akb_restore` / `akb_delete`。
+`akb mcp [--read-only]` — stdio 服务。工具包括 `akb_status`、`akb_find`、`akb_show`、`akb_folders`、`akb_run`、`akb_passkey_assert`、`akb_passkey_create`、`akb_passkey_discard`、`akb_create`、`akb_folder_create`、`akb_move`、`akb_rotate`、`akb_restore` 和 `akb_delete`。
 
 - 无工具返回字段值；写入工具忽略传入的 `password` 等字段。
 - `akb_run` 是非 shell、无 stdin、`command` 与参数分开给；默认 120s 超时，最长 600s，超时退出码 124；每路输出最多 64 KiB。
-- `--read-only` 只提供 `akb_status` / `akb_find` / `akb_show` / `akb_run` / `akb_passkey_assert`。
+- `akb_find` 和 `akb_create` 可传 `folder`。在 `akb_find` 中，`folder: null` 只查找未分配文件夹的条目。`akb_folder_create` 接收 `name`，`akb_move` 接收 `refs` 数组及 `folder`。移动时用 `folder: null` 解除归属。
+- `--read-only` 只提供 `akb_status` / `akb_find` / `akb_show` / `akb_folders` / `akb_run` / `akb_passkey_assert`。
 - 协议手写实现 `initialize` / `ping` / `tools/list` / `tools/call`，未引入 MCP SDK。前台模式会话密钥暂存进程环境，并发会互相取走 —— 逐个调用。
 
 MCP 客户端配置：

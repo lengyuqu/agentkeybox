@@ -163,11 +163,29 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 - 只读条目（例如组织共享的只读集合）返回 `PERMISSION_DENIED`。上游命令行里的组织数据所有权和受限条目类型策略检查没有复制，由服务端决定是否接受。
 - 冲突是根据上游抛出的错误判断的：错误里的文本含 `out of date` 或 `conflict`，或状态码为 409。上游 API 客户端抛的是 `ErrorResponse`，它不是 `Error`，只有 `message` 和状态码；早先的写法只认 `Error`，会把真实的冲突当成普通失败而不重试，现已修正并有单元测试。服务端对基于旧副本的写入会拒绝，文本符合上述规则，已用真实 Vaultwarden 核对。
 - 端到端测试会在 AKB 同步之后、第一次提交之前，用另一客户端更新同一个条目。真实 Vaultwarden 拒绝旧版本的写入，随后 AKB 使用最新版本重试，并保留另一客户端的修改。
-- 不处理文件夹、收藏、附件和组织归属。
+- 收藏、附件和组织归属超出当前命令范围。
+
+## 用文件夹整理条目
+
+```bash
+./akb --profile home folder list --json
+./akb --profile home folder create "基础设施/SSH"
+./akb --profile home account list --unfiled --json
+./akb --profile home item move "id:<条目ID>" --folder "基础设施/SSH"
+./akb --profile home account list --folder "基础设施/SSH" --json
+./akb --profile home item move "id:<条目ID>" --unfiled
+```
+
+- `account list` 和 `account show` 返回 `folder_id` 和 `folder_name`。未分配文件夹的条目返回 `null`。列表可以把目录筛选与 `--search` 或 `--url` 合用。
+- `--folder` 接受精确名称或 `id:<文件夹UUID>`。嵌套名称用完整路径。同名文件夹可用 ID 消歧。`item create --folder` 可把登录或 SSH 密钥直接存入已有文件夹。
+- 浏览器导入或手动创建的条目可以用 `account list --unfiled` 找到。Agent 可根据名称、地址和字段名选择目录，再用原生条目 ID 移动。一次可提交多个条目 ID 并归入同一目录。`--unfiled` 会解除已有目录归属。
+- MCP 通过 `akb_folders` 列目录，使用 `akb_find` 和 `akb_create` 的 `folder` 参数筛选或指定目录。`akb_folder_create` 创建文件夹，`akb_move` 接收 `refs` 数组和 `folder`。筛选或移动时，`folder: null` 表示不分配文件夹。
 
 ## 审计日志
 
 每次取出或修改凭据都会在 profile 目录的 `audit.log` 追加一行 JSON，用来事后查“哪个引用在什么时候被谁的命令用过”。
+
+创建文件夹和移动条目会记录目标文件夹 ID。
 
 ```json
 {"ts":"2026-11-21T10:00:00.000Z","op":"resolve","outcome":"ok","targets":[{"env":"GH_TOKEN","ref":"ref:github/ci","id":"…","field":"password"}]}
@@ -228,12 +246,15 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 | 工具                  | 作用                                                                           |
 | --------------------- | ------------------------------------------------------------------------------ |
 | `akb_status`          | 保险库是否已解锁。锁着时让用户自己在终端里 `akb auth unlock`，绝不索要主密码   |
-| `akb_find`            | 按网址或文字查找登录，只返回元数据                                             |
-| `akb_show`            | 描述一个登录的字段和域名，不含值                                               |
+| `akb_find`            | 按网址、文字或文件夹查找条目，只返回元数据                                     |
+| `akb_show`            | 查看条目的文件夹、字段和域名                                                   |
+| `akb_folders`         | 列出个人文件夹的名称和 ID                                                      |
 | `akb_run`             | 用指定登录的值设置环境变量并运行命令，输出里的值被打码。这是使用凭据的唯一途径 |
 | `akb_passkey_assert`  | 用登录里的通行密钥对网站的挑战签名，返回签好的响应，私钥不出保险库             |
 | `akb_passkey_create`  | 为网站在已有登录里新建通行密钥，只返回公开内容；已有通行密钥时不覆盖           |
 | `akb_create`          | 新建登录（密码只能由 AKB 生成）或 SSH 密钥条目（`type: ssh`，生成 Ed25519）    |
+| `akb_folder_create`   | 新建个人文件夹                                                                 |
+| `akb_move`            | 批量移动现有条目，可用原生 ID 整理导入条目                                     |
 | `akb_rotate`          | 把密码或 SSH 密钥对（`field: private_key`）换成新生成的                        |
 | `akb_passkey_discard` | 撤销注册失败留下的通行密钥，只删刚创建的那一个                                 |
 | `akb_restore`         | 把回收站里的登录恢复回来                                                       |
@@ -242,7 +263,7 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 - 不提供读取密码、TOTP 或任何字段值的工具。需要验证码时，用 `akb_run` 的 `field: "totp"` 把它注入命令。
 - 写入工具不接受值：调用参数本身就在对话里，把密码放进去等于泄露。传入的 `password` 之类的多余字段会被忽略，不会存储。需要写入指定值时，用命令行的标准输入方式。
 - `akb_run` 的 `command` 分别传入程序和参数，以无标准输入的方式直接执行程序。`timeout_seconds` 覆盖排队、获取 profile 锁、在线同步、凭据解析和命令执行。默认 120 秒，最长 600 秒，超时返回 `timed_out: true` 和 `exit_code: 124`。对于已启动的命令，POSIX 会先向进程组发送 TERM，宽限 2 秒后发送 KILL，Windows 使用系统 `taskkill /T /F` 终止进程树。终止后最多再等待 2 秒排空输出。主动脱离进程组的后代不在 POSIX 终止保证内。每路输出最多保留 64 KiB，超出时标明截断。
-- `--read-only` 只提供 `akb_status`、`akb_find`、`akb_show`、`akb_run`、`akb_passkey_assert`。
+- `--read-only` 只提供 `akb_status`、`akb_find`、`akb_show`、`akb_folders`、`akb_run`、`akb_passkey_assert`。
 - 保险库操作在 MCP 进程内串行，避免并发修改进程环境中的会话密钥。凭据解析结束后，子命令可并行执行。
 - 审计日志照常记录，`akb_run` 与命令行 `run` 的记录相同。
 - 协议部分直接实现了 `initialize`、`ping`、`tools/list`、`tools/call`，没有引入 MCP SDK，避免给保管密钥的工具带入一整套依赖。只用手写的 JSON-RPC 客户端验证过，还没有用真实的 MCP 客户端试过。
@@ -337,7 +358,7 @@ CNB 流水线（`.cnb.yml`）在每次推送和合并请求时运行单元测试
 
 `policy.spec` 的 POSIX 文件权限位断言（期望 0600）只在 POSIX 平台执行：Windows 报告 0666，私有访问由 profile 目录的 DACL 检查保证，该断言在 Windows 上跳过。2026-11-23 在 Windows 上 167 项单元测试全部通过，类型检查无错误。
 
-集成脚本使用固定镜像 digest 启动临时 Vaultwarden 容器，默认绑定回环地址。它随机生成测试账户和凭据，并在结束后清理测试目录与容器。默认 37 项检查，涵盖登录和会话、精确读取、等价域名、凭据注入、命令超时、写入冲突重试、通行密钥创建和撤销、审计日志，以及断网时拒绝读取。Windows 实际锁屏是额外的可选检查。
+集成脚本使用固定镜像 digest 启动临时 Vaultwarden 容器，默认绑定回环地址。它随机生成测试账户和凭据，并在结束后清理测试目录与容器。默认 39 项检查，涵盖登录和会话、精确读取、等价域名、凭据注入、命令超时、写入冲突重试、导入条目的文件夹分类、通行密钥创建和撤销、审计日志，以及断网时拒绝读取。Windows 实际锁屏是额外的可选检查。
 
 在 Windows 上运行端到端的前提，都是实际踩过的：
 

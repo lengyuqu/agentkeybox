@@ -38,6 +38,7 @@ export interface Item {
   id: string;
   name?: string;
   type?: number;
+  folderId?: string;
   isDeleted?: boolean;
   deletedDate?: unknown;
   viewPassword?: boolean;
@@ -138,10 +139,20 @@ export function selectItem<T extends Item>(items: T[], ref: string, trashed = fa
 }
 
 /** Operations that read vault contents. They need a fresh sync and an active desktop. */
-export const VAULT_READS: readonly string[] = ["sync", "list", "show", "get", "resolve", "assert"];
+export const VAULT_READS: readonly string[] = [
+  "sync",
+  "list",
+  "show",
+  "folders",
+  "get",
+  "resolve",
+  "assert",
+];
 /** Operations that change vault contents. They also need a fresh sync and an active desktop. */
 export const VAULT_WRITES: readonly string[] = [
   "create",
+  "folder-create",
+  "move",
   "set",
   "delete",
   "restore",

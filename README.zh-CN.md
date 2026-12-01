@@ -114,7 +114,9 @@ akb --profile home run \
 | `akb_passkey_assert` / `akb_passkey_create` / `akb_passkey_discard` | 对挑战签名、注册通行密钥、撤销网站拒绝的注册；私钥不出保险库        |
 | `akb_create` / `akb_rotate` / `akb_delete` / `akb_restore`          | 管理条目——新值只能由 AKB 生成或经标准输入传入，绝不作为工具参数出现 |
 
-设计上**没有任何工具返回密码、TOTP 验证码、私钥或其他秘密字段值**；元数据里唯一暴露的字段是登录的 `username`。需要验证码？用 `akb_run` 的 `field: "totp"` 注入。`--read-only` 会隐藏所有写入类工具（新建、轮换、删除、恢复、通行密钥创建/撤销），只保留发现类工具、`akb_run` 和通行密钥签名。
+设计上**没有任何工具返回密码、TOTP 验证码、私钥或其他秘密字段值**；元数据里唯一暴露的字段是登录的 `username`。需要验证码？用 `akb_run` 的 `field: "totp"` 注入。`--read-only` 只提供发现类工具、`akb_run` 和通行密钥签名。
+
+用 `akb_folders` 列出文件夹，给 `akb_find` 传入 `folder: null` 查找未分配文件夹的导入条目，再用 `akb_move` 按条目 ID 归类。CLI 对应 `folder list`、`account list --unfiled` 和 `item move`。
 
 ## 安全模型与限制
 

@@ -6,6 +6,7 @@ import { CipherView } from "@bitwarden/common/vault/models/view/cipher.view";
 import type { ServiceContainer } from "../service-container/service-container";
 
 import { Backend } from "./backend";
+import { FolderInfo } from "./folders";
 
 jest.mock("../auth/commands/lock.command", () => ({ LockCommand: jest.fn() }));
 jest.mock("../auth/commands/login.command", () => ({ LoginCommand: jest.fn() }));
@@ -24,22 +25,37 @@ function item(id: string, ref = "test/item") {
   });
 }
 
-function fixture(items: Record<string, CipherView>, signal?: AbortSignal) {
+function fixture(
+  items: Record<string, CipherView>,
+  signal?: AbortSignal,
+  folders: FolderInfo[] = [],
+) {
   const state = new BehaviorSubject(items);
   const sync = jest.fn().mockResolvedValue(true);
   const decrypt = jest.fn(async (record: CipherView) =>
     Object.assign(new CipherView(), state.value[record.id]),
   );
   const update = jest.fn(async (view: CipherView) => view);
+  const create = jest.fn(async (view: CipherView) => Object.assign(view, { id: "new-item" }));
+  const move = jest.fn().mockResolvedValue(undefined);
+  const saveFolder = jest.fn().mockResolvedValue({ id: "new-folder" });
   const services = {
     authService: { getAuthStatus: jest.fn().mockResolvedValue(AuthenticationStatus.Unlocked) },
     accountService: { activeAccount$: of({ id: "test" }) },
     syncService: { fullSync: sync },
     stateProvider: { getUser: () => ({ state$: state }) },
-    cipherService: { decrypt, updateWithServer: update },
+    cipherService: {
+      decrypt,
+      updateWithServer: update,
+      createWithServer: create,
+      moveManyWithServer: move,
+    },
+    keyService: { userKey$: () => of({}) },
+    folderService: { folderViews$: () => of(folders), encrypt: jest.fn(async (view) => view) },
+    folderApiService: { save: saveFolder },
   } as unknown as ServiceContainer;
   const backend = new Backend(services, null, null, async () => "unlocked", signal);
-  return { backend, state, sync, decrypt, update };
+  return { backend, state, sync, decrypt, update, create, move, saveFolder };
 }
 
 it("decrypts only the requested ID after an online sync", async () => {
@@ -129,4 +145,113 @@ it("stops a request canceled by its deadline before decrypting a synced item", a
     backend.dispatch({ operation: "get", args: { ref: "id:one", field: "notes" } }),
   ).rejects.toMatchObject({ name: "AbortError" });
   expect(decrypt).not.toHaveBeenCalled();
+});
+
+describe("folders", () => {
+  const folder = { id: "personal-folder", name: "Infrastructure/SSH" };
+
+  it("filters before decryption and returns the folder name and ID", async () => {
+    const filed = Object.assign(item("filed"), { folderId: folder.id });
+    const { backend, decrypt } = fixture({ filed, unfiled: item("unfiled") }, undefined, [folder]);
+    await expect(
+      backend.dispatch({ operation: "list", args: { folder: folder.name } }),
+    ).resolves.toEqual([
+      expect.objectContaining({ id: "filed", folder_id: folder.id, folder_name: folder.name }),
+    ]);
+    expect(decrypt.mock.calls.map(([record]) => record.id)).toEqual(["filed"]);
+    await expect(
+      backend.dispatch({ operation: "show", args: { ref: "id:filed" } }),
+    ).resolves.toMatchObject({ folder_id: folder.id, folder_name: folder.name });
+  });
+
+  it("shows unfiled imports even when they have no AKB reference", async () => {
+    const imported = Object.assign(item("browser-import"), { fields: [] });
+    const filed = Object.assign(item("filed"), { folderId: folder.id });
+    const { backend, decrypt } = fixture({ "browser-import": imported, filed }, undefined, [
+      folder,
+    ]);
+    await expect(backend.dispatch({ operation: "list", args: { unfiled: "1" } })).resolves.toEqual([
+      expect.objectContaining({
+        id: "browser-import",
+        ref: undefined,
+        folder_id: null,
+        folder_name: null,
+      }),
+    ]);
+    expect(decrypt.mock.calls.map(([record]) => record.id)).toEqual(["browser-import"]);
+  });
+
+  it("lists real folders and resolves duplicate names by ID", async () => {
+    const duplicate = { id: "second-folder", name: folder.name };
+    const { backend } = fixture({}, undefined, [folder, duplicate, { id: "", name: "None" }]);
+    await expect(backend.dispatch({ operation: "folders" })).resolves.toEqual([folder, duplicate]);
+    await expect(
+      backend.dispatch({ operation: "list", args: { folder: folder.name } }),
+    ).rejects.toMatchObject({ code: "AMBIGUOUS_FOLDER" });
+    await expect(
+      backend.dispatch({ operation: "list", args: { folder: "id:" + duplicate.id } }),
+    ).resolves.toEqual([]);
+  });
+
+  it("uses the folder service for creation and rejects an existing name", async () => {
+    const { backend, saveFolder } = fixture({}, undefined, [folder]);
+    await expect(
+      backend.dispatch({ operation: "folder-create", args: { name: folder.name } }),
+    ).rejects.toMatchObject({ code: "FOLDER_EXISTS" });
+    expect(saveFolder).not.toHaveBeenCalled();
+    await expect(
+      backend.dispatch({ operation: "folder-create", args: { name: "Databases" } }),
+    ).resolves.toEqual({ id: "new-folder", name: "Databases", created: true });
+    expect(saveFolder).toHaveBeenCalledWith(expect.objectContaining({ name: "Databases" }), "test");
+  });
+
+  it("sets the folder on a newly created item", async () => {
+    const { backend, create } = fixture({}, undefined, [folder]);
+    await expect(
+      backend.dispatch({
+        operation: "create",
+        args: { name: "Example", ref: "test/new", password: "fixture value", folder: folder.name },
+      }),
+    ).resolves.toMatchObject({ folder_id: folder.id, folder_name: folder.name });
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ folderId: folder.id }), "test");
+  });
+
+  it("bulk moves imported IDs without decrypting credentials and skips duplicate IDs", async () => {
+    const imported = Object.assign(item("browser-import"), { fields: [] });
+    const manual = Object.assign(item("manual"), { fields: [] });
+    const { backend, decrypt, move } = fixture({ "browser-import": imported, manual }, undefined, [
+      folder,
+    ]);
+    await expect(
+      backend.dispatch({
+        operation: "move",
+        args: {
+          refs: JSON.stringify(["id:browser-import", "id:manual", "id:manual"]),
+          folder: folder.name,
+        },
+      }),
+    ).resolves.toMatchObject({ moved: 2, folder_id: folder.id, ids: ["browser-import", "manual"] });
+    expect(decrypt).not.toHaveBeenCalled();
+    expect(move).toHaveBeenCalledTimes(1);
+    expect(move).toHaveBeenCalledWith(["browser-import", "manual"], folder.id, "test");
+  });
+
+  it("validates all requested moves before clearing any folder assignments", async () => {
+    const filed = Object.assign(item("filed"), { folderId: folder.id });
+    const { backend, move } = fixture({ filed }, undefined, [folder]);
+    await expect(
+      backend.dispatch({
+        operation: "move",
+        args: { refs: JSON.stringify(["id:filed", "id:missing"]), unfiled: "1" },
+      }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(move).not.toHaveBeenCalled();
+    await expect(
+      backend.dispatch({
+        operation: "move",
+        args: { refs: JSON.stringify(["id:filed"]), unfiled: "1" },
+      }),
+    ).resolves.toMatchObject({ moved: 1, folder_id: null, folder_name: null });
+    expect(move).toHaveBeenCalledWith(["filed"], null, "test");
+  });
 });
