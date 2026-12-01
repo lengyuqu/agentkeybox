@@ -142,7 +142,9 @@ async function nativeSession(dir: string, operation: "read" | "save" | "remove",
       windows ? "CREDENTIAL_STORE_UNAVAILABLE" : "KEYCHAIN_UNAVAILABLE",
       windows
         ? "AKB could not access its session in Windows Credential Manager."
-        : "AKB could not access its session in macOS Keychain.",
+        : operation === "read"
+          ? "AKB could not access its session in macOS Keychain. Run akb auth unlock if you updated the helper."
+          : "AKB could not access its session in macOS Keychain.",
       4,
     );
   }

@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import * as lockfile from "proper-lockfile";
 
@@ -45,10 +46,31 @@ async function windowsProfileDirectory(dir: string): Promise<string> {
   return realpathSync.native(dir);
 }
 
+async function lockProfile(dir: string, signal?: AbortSignal): Promise<() => Promise<void>> {
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    try {
+      return await lockfile.lock(dir, { realpath: false, stale: 10_000 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ELOCKED" || attempt >= 300) {
+        throw new AkbError("PROFILE_BUSY", "Another AKB command owns this profile.", 8);
+      }
+    }
+    // Without a request timeout we wait up to 30 seconds for a competing process.
+    await delay(100, undefined, { signal });
+  }
+}
+
 /** Run one command in this process: no socket, no resident service. */
-export async function runForegroundCommand(profile: string, request: Request): Promise<unknown> {
+export async function runForegroundCommand(
+  profile: string,
+  request: Request,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  signal?.throwIfAborted();
   delete process.env.BW_SESSION;
   const initialScreen = await screenState();
+  signal?.throwIfAborted();
   const operation = request.operation;
   if (operation === "status" && (initialScreen === "locked" || initialScreen === "unavailable")) {
     return {
@@ -67,22 +89,14 @@ export async function runForegroundCommand(profile: string, request: Request): P
 
   // Lowdb stores the whole profile in one file. Lock it so parallel commands cannot
   // overwrite each other or race a migration.
-  let release: () => Promise<void>;
-  try {
-    release = await lockfile.lock(dir, {
-      realpath: false,
-      stale: 10_000,
-      // A command ahead of us may be waiting on a vault sync over a slow link.
-      retries: { retries: 300, minTimeout: 100, maxTimeout: 100 },
-    });
-  } catch {
-    throw new AkbError("PROFILE_BUSY", "Another AKB command owns this profile.", 8);
-  }
+  const release = await lockProfile(dir, signal);
 
   let services: ServiceContainer | undefined;
   let expired = false;
   try {
+    signal?.throwIfAborted();
     requireActiveScreen(await screenState());
+    signal?.throwIfAborted();
     if (operation === "status" || VAULT_ACCESS.includes(operation)) {
       if (sessionExpired(dir, loadPolicy(dir, noSessionLimits))) {
         // The limit the user set has passed: forget the session, so the vault needs an unlock.
@@ -91,6 +105,7 @@ export async function runForegroundCommand(profile: string, request: Request): P
         expired = true;
       } else {
         const session = await storedSession(dir, "read");
+        signal?.throwIfAborted();
         if (session !== undefined) {
           process.env.BW_SESSION = session;
         }
@@ -107,13 +122,19 @@ export async function runForegroundCommand(profile: string, request: Request): P
       import("../service-container/service-container"),
       import("./backend"),
     ]);
-    services = new ServiceContainer({ dataDirectory: join(dir, "bw") });
+    signal?.throwIfAborted();
+    services = new ServiceContainer({
+      dataDirectory: join(dir, "bw"),
+      api: { includeSyncDomains: operation === "list" && request.args?.url !== undefined, signal },
+    });
     for (const level of ["debug", "info", "warning", "error"] as const) {
       services.logService[level] = () => {};
     }
     requireActiveScreen(await screenState());
+    signal?.throwIfAborted();
     await services.init({ connectToDesktop: false });
-    const backend = new Backend(services, null, null);
+    signal?.throwIfAborted();
+    const backend = new Backend(services, null, null, screenState, signal);
     // Report the limits that actually apply, so `status` agrees with `session policy show`.
     backend.setPolicy(loadPolicy(dir, noSessionLimits));
     if (process.env.BW_SESSION !== undefined) {
@@ -122,6 +143,7 @@ export async function runForegroundCommand(profile: string, request: Request): P
     backend.setAudit(fileAudit(dir));
     backend.setUnlockHook(dir, loadUnlockHook(dir));
     const result = await backend.dispatch(request);
+    signal?.throwIfAborted();
 
     if (operation === "login" || operation === "unlock") {
       const session = process.env.BW_SESSION;

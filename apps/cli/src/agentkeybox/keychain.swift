@@ -2,8 +2,7 @@ import Foundation
 import IOKit
 import Security
 
-// Use the same physical-console state as AKB's existing macOS screen check.
-// The helper enforces it too, since its read response carries a session key.
+// Both the CLI probes and credential operations must check the physical console.
 func checkConsole() {
     let root = IORegistryGetRootEntry(kIOMainPortDefault)
     guard root != 0 else { exit(5) }
@@ -22,7 +21,19 @@ func checkConsole() {
     }
 }
 
+func sessionData(matching query: [String: Any]) -> (OSStatus, Data?) {
+    var readQuery = query
+    readQuery[kSecReturnData as String] = true
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(readQuery as CFDictionary, &result)
+    return (status, result as? Data)
+}
+
 let args = CommandLine.arguments
+if args.count == 2 && args[1] == "screen" {
+    checkConsole()
+    exit(0)
+}
 guard args.count == 3, args[2].utf8.count == 64,
       args[2].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
 else { exit(64) }
@@ -44,11 +55,9 @@ query[kSecMatchSearchList as String] = [keychain]
 
 switch args[1] {
 case "read":
-    var result: CFTypeRef?
-    query[kSecReturnData as String] = true
-    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    let (status, data) = sessionData(matching: query)
     if status == errSecItemNotFound { exit(44) }
-    guard status == errSecSuccess, let data = result as? Data else { exit(70) }
+    guard status == errSecSuccess, let data else { exit(70) }
     checkConsole()
     FileHandle.standardOutput.write(data)
 case "save":
@@ -62,8 +71,21 @@ case "save":
     item[kSecValueData as String] = data
     let status = SecItemAdd(item as CFDictionary, nil)
     if status == errSecDuplicateItem {
-        guard SecItemUpdate(query as CFDictionary, value as CFDictionary) == errSecSuccess
-        else { exit(70) }
+        let (access, _) = sessionData(matching: query)
+        switch access {
+        case errSecSuccess:
+            guard SecItemUpdate(query as CFDictionary, value as CFDictionary) == errSecSuccess
+            else { exit(70) }
+        case errSecInteractionNotAllowed, errSecAuthFailed:
+            // An older helper's ACL can survive a value update. An explicit login or unlock
+            // supplies a new session, so replace this profile's item with a fresh ACL.
+            checkConsole()
+            guard SecItemDelete(query as CFDictionary) == errSecSuccess,
+                  SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+            else { exit(70) }
+        default:
+            exit(70)
+        }
     } else if status != errSecSuccess {
         exit(70)
     }

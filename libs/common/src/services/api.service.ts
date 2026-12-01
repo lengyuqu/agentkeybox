@@ -604,10 +604,11 @@ export class ApiService implements ApiServiceAbstraction {
 
   // Sync APIs
 
-  async getSync(userId?: UserId): Promise<SyncResponse> {
-    const path = !this.platformUtilsService.supportsAutofill()
-      ? "/sync?excludeDomains=true"
-      : "/sync";
+  async getSync(
+    userId?: UserId,
+    includeDomains = this.platformUtilsService.supportsAutofill(),
+  ): Promise<SyncResponse> {
+    const path = includeDomains ? "/sync" : "/sync?excludeDomains=true";
     const r = await this.send("GET", path, null, userId ?? true, true);
     return new SyncResponse(r);
   }

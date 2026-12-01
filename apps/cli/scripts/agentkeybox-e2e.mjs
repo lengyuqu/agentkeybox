@@ -40,7 +40,7 @@ const helperName = windows ? "akb-credentials.exe" : "akb-keychain";
 let binary = process.env.AKB_TEST_BINARY && path.resolve(process.env.AKB_TEST_BINARY);
 const cli = fileURLToPath(new URL("../build-akb/akb.js", import.meta.url));
 const home = mkdtempSync(path.join(tmpdir(), "akb-e2e-"));
-const name = `akb-e2e-${process.pid}`;
+const name = `akb-e2e-${process.pid}-${randomUUID()}`;
 const tlsDir = path.join(home, "tls");
 mkdirSync(tlsDir, { mode: 0o700 });
 const certPath = path.join(tlsDir, "cert.pem");
@@ -73,6 +73,55 @@ execFileSync(
   { stdio: "pipe" },
 );
 const ca = readFileSync(certPath);
+let proxy;
+let interceptVaultRequest;
+
+// Forward the CLI's HTTPS requests to the test vault. The test can pause a sync or update
+// another client's item immediately before forwarding a write.
+async function startVaultProxy(base) {
+  const key = readFileSync(path.join(tlsDir, "key.pem"));
+  const vault = new URL(base);
+  proxy = https.createServer({ key, cert: ca }, async (request, response) => {
+    try {
+      const url = new URL(request.url, vault);
+      if (url.origin !== vault.origin) {
+        response.writeHead(400).end();
+        return;
+      }
+      if ((await interceptVaultRequest?.(request, response, url)) || response.destroyed) {
+        return;
+      }
+      const upstream = https.request(
+        url,
+        { method: request.method, headers: { ...request.headers, host: url.host }, ca },
+        (result) => {
+          response.writeHead(result.statusCode, result.headers);
+          result.on("error", () => response.destroy());
+          result.pipe(response);
+        },
+      );
+      upstream.on("error", () => response.destroy());
+      response.on("close", () => upstream.destroy());
+      request.pipe(upstream);
+    } catch {
+      response.destroy();
+    }
+  });
+  await new Promise((resolve, reject) => {
+    proxy.once("error", reject);
+    proxy.listen(0, "127.0.0.1", resolve);
+  });
+  return `https://127.0.0.1:${proxy.address().port}`;
+}
+
+async function stopVaultProxy() {
+  if (proxy?.listening) {
+    const closed = new Promise((resolve) => proxy.close(resolve));
+    proxy.closeAllConnections();
+    await closed;
+  }
+}
+
 function fixtureFetch(url, options = {}) {
   return new Promise((resolve, reject) => {
     const body = options.body?.toString();
@@ -435,8 +484,9 @@ try {
   assert.ok(item.id);
   pass("temporary Vaultwarden account and independently encrypted fixture");
 
+  const cliBase = await startVaultProxy(base);
   await akb(["config", "server", "http://localhost", "--json"], undefined, 2);
-  await akb(["config", "server", base, "--json"]);
+  await akb(["config", "server", cliBase, "--json"]);
   const rejected = await akb(
     ["auth", "login", "--email", email, "--password-stdin", "--json"],
     "wrong-password",
@@ -575,6 +625,22 @@ try {
   assert.deepEqual((await akb(["account", "list", "--url", "other.test", "--json"])).json.data, []);
   await akb(["account", "list", "--url", "http://", "--json"], undefined, 2);
   pass("account list --url matches by vault domain rules and reveals only origins");
+
+  const domainSettings = await fixtureFetch(`${base}/api/settings/domains`, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      equivalentDomains: [["example.test", "example.net"]],
+      excludedGlobalEquivalentDomains: [],
+    }),
+  });
+  assert.ok(domainSettings.ok, "Vaultwarden accepts the equivalent-domain rule");
+  const alias = await akb(["account", "list", "--url", "https://example.net", "--json"]);
+  assert.deepEqual(
+    alias.json.data.map((entry) => entry.id),
+    [item.id],
+  );
+  pass("URL lookup syncs and applies custom equivalent domains");
 
   const before = Math.floor(Date.now() / 1000);
   const otp = await akb(["credential", "get", "ref:test/account", "--field", "totp", "--json"]);
@@ -952,7 +1018,7 @@ try {
     initialize,
     { jsonrpc: "2.0", method: "notifications/initialized" },
     { jsonrpc: "2.0", id: 1, method: "tools/list" },
-    toolCall(2, "akb_find", { url: "https://example.test/anything" }),
+    toolCall(2, "akb_find", { url: "https://example.net/anything" }),
     toolCall(3, "akb_show", { ref: "ref:test/account" }),
     toolCall(4, "akb_run", {
       env: [{ name: "TOKEN", ref: "ref:test/account" }],
@@ -1072,6 +1138,39 @@ try {
   );
   pass("the MCP server finds, runs with redaction, writes only generated values, and leaks none");
 
+  let blockedSyncClosed;
+  interceptVaultRequest = (request, response, url) => {
+    if (request.method !== "GET" || url.pathname !== "/api/sync") {
+      return false;
+    }
+    blockedSyncClosed = new Promise((resolve) => {
+      let expired = false;
+      const guard = setTimeout(() => {
+        expired = true;
+        response.destroy();
+      }, 10000);
+      response.once("close", () => {
+        clearTimeout(guard);
+        resolve(!expired);
+      });
+    });
+    return true;
+  };
+  const slowSync = await mcp([
+    initialize,
+    toolCall(1, "akb_run", {
+      env: [{ name: "TOKEN", ref }],
+      command: [process.execPath, "-e", "console.log('started')"],
+      timeout_seconds: 5,
+    }),
+  ]).finally(() => (interceptVaultRequest = undefined));
+  assert.equal(toolBody(slowSync.replies.get(1)).exit_code, 124);
+  assert.equal(toolBody(slowSync.replies.get(1)).timed_out, true);
+  assert.equal(toolBody(slowSync.replies.get(1)).stdout, "");
+  assert.ok(blockedSyncClosed, "The run reached the HTTPS sync");
+  assert.equal(await blockedSyncClosed, true, "The client cancels the stalled HTTPS sync");
+  pass("MCP times out during online sync and leaves the command unstarted");
+
   // A passkey signs a site's challenge; the key stays in the vault and only the signed answer leaves.
   const passkeyChallenge = randomBytes(32).toString("base64url");
   const origin = `https://${passkeyRp}`;
@@ -1182,6 +1281,26 @@ try {
   );
   assert.ok(!viaMcp.stdout.includes(privateKeyText));
   pass("a passkey signs a challenge for its own site only, and its key never leaves the vault");
+
+  await akb([
+    "passkey",
+    "create",
+    "ref:test/account",
+    "--origin",
+    origin,
+    "--challenge",
+    randomBytes(32).toString("base64url"),
+    "--user-id",
+    randomBytes(16).toString("base64url"),
+    "--user-name",
+    "fixture-user",
+    "--json",
+  ]);
+  const discarded = await akb(["passkey", "discard", "--json"]);
+  assert.deepEqual(discarded.json.data, { discarded: true, id: item.id });
+  const afterDiscard = await akb(["account", "show", ref, "--json"]);
+  assert.ok(!afterDiscard.json.data.credential_fields.includes("passkey"));
+  pass("discard removes the just-registered passkey from the vault");
 
   // Registering: the new key is made and stored by the vault, and what comes back is enough for a
   // site to accept it. The proof is that the passkey then signs in and verifies with that key.
@@ -1504,91 +1623,41 @@ try {
   assert.ok(!staleWrite.ok, "The server refuses a write made from an old copy");
   assert.match(await staleWrite.text(), /out of date|conflict/i);
 
-  // Another client keeps changing the same login while AKB writes to it. Each write is either
-  // stored, after one retry on fresh data, or reported as a conflict. It is never a plain
-  // failure. AKB syncs just before it writes, so this run may never produce a conflict at all;
-  // the unit tests cover how a refusal is recognized.
-  const raceId = created.json.data.id;
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  let racing = true;
-  let reportedRacerFailure = false;
-  const racer = (async () => {
-    let writes = 0;
-    while (racing) {
-      try {
-        const read = await fixtureFetch(`${base}/api/ciphers/${raceId}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const current = await read.json();
-        const put = await fixtureFetch(`${base}/api/ciphers/${raceId}`, {
-          method: "PUT",
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-          // The whole item goes back unchanged: only the server's revision date moves.
-          body: JSON.stringify({ ...current, encryptedFor: userId }),
-        });
-        if (put.ok) writes++;
-        else if (!reportedRacerFailure) {
-          reportedRacerFailure = true;
-          console.log(
-            `racer write refused: HTTP ${put.status} ${(await put.text()).slice(0, 200)}`,
-          );
-        }
-      } catch {
-        // The fixture server may drop a connection under load; the next round tries again.
-      }
-      await sleep(80);
+  // The other client changes the item after AKB has synced and just before its first PUT.
+  const cipherPath = `/api/ciphers/${item.id}`;
+  const updatedName = "Renamed by the other client";
+  let writes = 0;
+  interceptVaultRequest = async (request, _response, url) => {
+    if (request.method !== "PUT" || url.pathname !== cipherPath) {
+      return false;
     }
-    return writes;
-  })();
-  const outcomes = [];
-  const attempt = (value) =>
-    new Promise((resolve) => {
-      const child = execFile(
-        binary || process.execPath,
-        [
-          ...(binary ? [] : [cli]),
-          ...["item", "set", "ref:test/created", "--field", "custom:race", "--stdin", "--json"],
-        ],
-        {
-          env,
-          cwd: binary ? home : undefined,
-          windowsHide: true,
-          timeout: 90000,
-          maxBuffer: 2 ** 20,
-        },
-        (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }),
-      );
-      child.stdin.end(value);
-    });
-  for (let i = 0; i < 8; i++) {
-    const run = await attempt(`race-${i}`);
-    let outcome = "ok";
-    if (run.code !== 0) {
-      try {
-        outcome = JSON.parse(run.stdout).error.code;
-      } catch {
-        outcome = `exit ${run.code}: ${(run.stderr || run.stdout).slice(0, 120)}`;
-      }
+    if (++writes === 1) {
+      // Vaultwarden allows a small clock skew when comparing revisions.
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      const competing = await fixtureFetch(base + cipherPath, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...seed,
+          name: encrypt(Buffer.from(updatedName), userKey),
+          login: { ...seed.login, password: encrypt(Buffer.from(updated), userKey) },
+        }),
+      });
+      assert.ok(competing.ok);
     }
-    outcomes.push(outcome);
-  }
-  racing = false;
-  const raceWrites = await racer;
-  assert.ok(raceWrites > 0, "The other client's writes went through");
-  console.log(`race outcomes: ${outcomes.join(", ")} (${raceWrites} writes by the other client)`);
-  assert.ok(
-    outcomes.every((outcome) => outcome === "ok" || outcome === "WRITE_CONFLICT"),
-    `A conflict must be recognized, not reported as a plain failure: ${outcomes}`,
-  );
-  await akb(["item", "set", "ref:test/created", "--field", "custom:race", "--stdin"], "settled");
+    return false;
+  };
+  const retried = await akb(
+    ["item", "set", ref, "--field", "notes", "--stdin", "--json"],
+    "notes added by AKB",
+  ).finally(() => (interceptVaultRequest = undefined));
+  assert.equal(writes, 2, "The stale write is retried exactly once");
+  assert.equal(retried.json.data.name, updatedName, "The retry preserves the other client's edit");
   assert.equal(
-    (await akb(["credential", "get", "ref:test/created", "--field", "custom:race", "--raw"]))
-      .stdout,
-    "settled",
+    (await akb(["credential", "get", ref, "--field", "notes", "--raw"])).stdout,
+    "notes added by AKB",
   );
-  pass(
-    "writes made while another client keeps changing the item are stored or reported as conflicts",
-  );
+  pass("a real revision conflict retries against fresh vault data");
 
   const duplicate = await api("/api/ciphers", seed, token);
   await akb(
@@ -1611,15 +1680,15 @@ try {
   for (const value of [password, secret, updated]) {
     assert.ok(!snapshot.includes(value));
   }
-  // A profile keeps the vault cache, the audit log, the session clock and the limits file
-  // (timestamps and durations, nothing secret), plus pending-passkey.json, which holds the id
-  // of the last passkey AKB created so a failed registration can be undone.
+  // Session files contain timing, policy and store metadata. The pending passkey file
+  // holds identifiers for the last registration.
   const expected = [
     "audit.log",
     "bw",
     "pending-passkey.json",
     "session-policy.json",
     "session-state.json",
+    "session-store.json",
   ];
   // On a Linux host without a Secret Service the session key falls back to a private file.
   // That is a deliberate downgrade, so it is expected here and reported by `status`.
@@ -1631,6 +1700,14 @@ try {
     assert.equal(mode, 0o600, "A file session key is private");
   }
   assert.deepEqual(readdirSync(path.join(home, "profiles/default")).sort(), expected.sort());
+  const storeState = JSON.parse(
+    readFileSync(path.join(home, "profiles/default/session-store.json"), "utf8"),
+  );
+  assert.deepEqual(storeState, {
+    store: status.session_store,
+    revoked: false,
+    secret_service_used: status.session_store === "secret_service",
+  });
   pass("no plaintext password or secret persisted; the session store is reported");
 
   const help = await exec(binary || process.execPath, binary ? ["--help"] : [cli, "--help"], {
@@ -1673,6 +1750,7 @@ try {
     assert.equal(afterUnlock.stdout, updated);
     pass("Windows lock denies reads, and unlock restores sync and reads without a password");
   }
+  await stopVaultProxy();
   execFileSync("docker", ["stop", name], { stdio: "pipe" });
   assert.equal(
     (await akb(["credential", "get", ref, "--field", "password", "--json"], undefined, 8)).json
@@ -1689,6 +1767,7 @@ try {
   );
 } finally {
   await akb(["auth", "logout", "--json"]).catch(() => {});
+  await stopVaultProxy();
   try {
     await exec("docker", ["rm", "-f", name]);
   } catch {}

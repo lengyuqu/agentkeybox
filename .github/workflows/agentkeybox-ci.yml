@@ -18,3 +18,8 @@ jobs:
       - run: npm test --workspace @bitwarden/cli -- --runInBand src/agentkeybox
       - run: npm run build:akb --workspace @bitwarden/cli
       - run: node apps/cli/build-akb/akb.js --version
+      - name: Test against temporary Vaultwarden
+        timeout-minutes: 15
+        env:
+          DBUS_SESSION_BUS_ADDRESS: ''
+        run: node apps/cli/scripts/agentkeybox-e2e.mjs

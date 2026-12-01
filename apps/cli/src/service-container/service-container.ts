@@ -266,7 +266,7 @@ import { CliSystemService } from "../platform/services/cli-system.service";
 import { ConsoleLogService } from "../platform/services/console-log.service";
 import { I18nService } from "../platform/services/i18n.service";
 import { LowdbStorageService } from "../platform/services/lowdb-storage.service";
-import { NodeApiService } from "../platform/services/node-api.service";
+import { NodeApiOptions, NodeApiService } from "../platform/services/node-api.service";
 import { NodeEnvSecureStorageService } from "../platform/services/node-env-secure-storage.service";
 import { CliRestrictedItemTypesService } from "../vault/services/cli-restricted-item-types.service";
 
@@ -401,7 +401,7 @@ export class ServiceContainer {
   private accountCryptographicStateService: DefaultAccountCryptographicStateService;
   private v2UpgradeTokenStateService: V2UpgradeTokenStateService;
 
-  constructor(options: { dataDirectory?: string } = {}) {
+  constructor(options: { dataDirectory?: string; api?: NodeApiOptions } = {}) {
     let p = null;
     const relativeDataDir = path.join(path.dirname(process.execPath), "bw-data");
     if (options.dataDirectory !== undefined) {
@@ -682,6 +682,7 @@ export class ServiceContainer {
       this.vaultTimeoutSettingsService,
       this.accountService,
       customUserAgent,
+      options.api,
     );
 
     this.containerService = new ContainerService(

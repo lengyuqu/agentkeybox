@@ -1,18 +1,25 @@
+import { performance } from "node:perf_hooks";
+
 import { AuditRecord, auditCommand, auditField, auditSelector, AuditSink } from "./audit";
 import { runForegroundCommand } from "./one-shot";
 import { AkbError, SecretSpec, VAULT_ACCESS } from "./protocol";
-import { runWithSecrets, RunOptions, RunSinks } from "./run";
+import { runWithSecrets, RunOptions, RunSinks, TIMEOUT_EXIT_CODE } from "./run";
 import { requireActiveScreen, screenState } from "./screen";
 
 /** Perform one vault operation and return its data. Failures are thrown as AkbError. */
-export type Perform = (operation: string, args?: Record<string, string>) => Promise<unknown>;
+export type Perform = (
+  operation: string,
+  args?: Record<string, string>,
+  signal?: AbortSignal,
+) => Promise<unknown>;
 
 export function performer(profile: string): Perform {
-  return async (operation, args = {}) => {
-    const data = await runForegroundCommand(profile, { operation, args });
+  return async (operation, args = {}, signal) => {
+    const data = await runForegroundCommand(profile, { operation, args }, signal);
     if (VAULT_ACCESS.includes(operation)) {
       requireActiveScreen(await screenState());
     }
+    signal?.throwIfAborted();
     return data;
   };
 }
@@ -23,8 +30,11 @@ export function performer(profile: string): Perform {
  */
 export function serialized(perform: Perform): Perform {
   let tail: Promise<unknown> = Promise.resolve();
-  return (operation, args) => {
-    const result = tail.then(() => perform(operation, args));
+  return (operation, args, signal) => {
+    const result = tail.then(() => {
+      signal?.throwIfAborted();
+      return perform(operation, args, signal);
+    });
     tail = result.catch(() => {});
     return result;
   };
@@ -43,9 +53,47 @@ export async function runCommand(
   sinks?: RunSinks,
   options?: RunOptions,
 ): Promise<number> {
-  const data = (await perform("resolve", { specs: JSON.stringify(specs) })) as {
+  const timeoutMs = options?.timeoutMs;
+  const deadline = timeoutMs === undefined ? Infinity : performance.now() + timeoutMs;
+  const controller = timeoutMs === undefined ? undefined : new AbortController();
+  const pending = perform(
+    "resolve",
+    { specs: JSON.stringify(specs) },
+    controller?.signal,
+  ) as Promise<{
     values: Record<string, string>;
-  };
+  }>;
+  let timer: NodeJS.Timeout | undefined;
+  let data: Awaited<typeof pending> | undefined;
+  try {
+    if (controller) {
+      // Reply when the deadline passes. The serialized queue still waits for the aborted
+      // operation to release the profile and clear the process-wide session key.
+      const expired = new Promise<undefined>((resolve) => {
+        timer = setTimeout(
+          () => {
+            resolve(undefined);
+            controller.abort();
+          },
+          Math.ceil(deadline - performance.now()),
+        );
+      });
+      data = await Promise.race([pending, expired]);
+    } else {
+      data = await pending;
+    }
+  } catch (error) {
+    if (performance.now() < deadline) {
+      throw error;
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  const remaining = deadline - performance.now();
+  if (data === undefined || remaining <= 0) {
+    controller?.abort();
+    return TIMEOUT_EXIT_CODE;
+  }
   const record = (entry: Partial<AuditRecord>) => {
     try {
       audit({
@@ -66,7 +114,9 @@ export async function runCommand(
   };
   let exitCode: number;
   try {
-    exitCode = await runWithSecrets(command, data.values, sinks, options);
+    const runOptions =
+      timeoutMs === undefined ? options : { ...options, timeoutMs: Math.ceil(remaining) };
+    exitCode = await runWithSecrets(command, data.values, sinks, runOptions);
   } catch (error) {
     record({ outcome: "error", code: error instanceof AkbError ? error.code : "RUN_FAILED" });
     throw error;

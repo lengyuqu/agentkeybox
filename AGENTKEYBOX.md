@@ -40,7 +40,6 @@
 ### 没有验证过的
 
 - **没有对真实网站、真实浏览器或真实 MCP 客户端试过。** 通行密钥的签名只用测试里的独立验签核对过，MCP 只用手写的 JSON-RPC 客户端核对过。
-- **写入冲突后的重试没有在真实服务端走通过。** AKB 写入前刚同步，实际很难碰上冲突；识别方式有单元测试，服务端拒绝旧副本写入的文本已核对。
 - 要求用户验证的网站：AKB 不声称做过用户验证，这类网站会拒绝。
 - 二次验证账户、组织共享条目、只读集合、Argon2 账户：没有联调。
 - 通行密钥的创建仍是先存后注册，不是原子的；但 AKB 现在记录刚创建的凭据，注册失败后可以用 `passkey discard`（或 MCP 的 `akb_passkey_discard`）精确撤销它（见“通行密钥”）。
@@ -160,10 +159,10 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 - SSH 密钥条目：导入接受未加密的 OpenSSH 或 PKCS8 私钥（ed25519 或 RSA），由上游 SDK 解析并派生公钥和 SHA256 指纹；加密私钥、无法解析或不支持的类型返回 `INVALID_SSH_KEY`，错误不回显输入。`private_key` 只能设在 SSH 密钥条目上（其他类型返回 `UNSUPPORTED_FIELD`），一次替换整个密钥对。`public_key` 和指纹不可单独修改。MCP 的 `akb_create`（`type: ssh`）和 `akb_rotate`（`field: private_key`）只支持生成，不支持导入——导入的值会经过 agent 的上下文，违反 AKB 的原则。
 - 值只通过标准输入传入，不接受命令行参数，因此不会出现在命令历史或 agent 的对话记录里。单个值上限 64 KiB，末尾一个换行会被去掉。
 - TOTP 种子保存前先检查格式：base32 密钥、`otpauth://totp/` 地址或 `steam://` 密钥，其他文本返回 `INVALID_TOTP`。上游 SDK 对几乎任何文本都能“生成”验证码，所以不能靠试生成来判断种子是否有效；格式正确的种子仍可能是错的，需要用 `credential get --field totp` 对照确认。
-- 写入前先在线同步，并通过上游 SDK 保存，不在 AKB 里新增加密逻辑。服务端报告条目已被他处修改时，会在最新数据上重试一次；仍失败返回 `WRITE_CONFLICT`，其他拒绝返回 `WRITE_FAILED`。错误不透传服务端内容。
+- 写入前先在线同步，通过上游 SDK 保存。服务端报告条目已被他处修改时，AKB 会再次同步，按原条目 ID 取回最新版本并重试一次。条目已删除或原引用已变更时停止重试。再次遇到版本冲突时返回 `WRITE_CONFLICT`，其他写入拒绝返回 `WRITE_FAILED`。错误不透传服务端内容。
 - 只读条目（例如组织共享的只读集合）返回 `PERMISSION_DENIED`。上游命令行里的组织数据所有权和受限条目类型策略检查没有复制，由服务端决定是否接受。
 - 冲突是根据上游抛出的错误判断的：错误里的文本含 `out of date` 或 `conflict`，或状态码为 409。上游 API 客户端抛的是 `ErrorResponse`，它不是 `Error`，只有 `message` 和状态码；早先的写法只认 `Error`，会把真实的冲突当成普通失败而不重试，现已修正并有单元测试。服务端对基于旧副本的写入会拒绝，文本符合上述规则，已用真实 Vaultwarden 核对。
-- 但 AKB 写入前刚同步过，实际很难碰上冲突：端到端里让另一个客户端以约每 0.1 秒一次的频率不停改同一个条目，8 次写入全部直接成功，没有触发一次冲突。所以“冲突后重试一次”这条路径没有在真实环境里走通过，只有单元测试覆盖。
+- 端到端测试会在 AKB 同步之后、第一次提交之前，用另一客户端更新同一个条目。真实 Vaultwarden 拒绝旧版本的写入，随后 AKB 使用最新版本重试，并保留另一客户端的修改。
 - 不处理文件夹、收藏、附件和组织归属。
 
 ## 审计日志
@@ -242,9 +241,9 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 
 - 不提供读取密码、TOTP 或任何字段值的工具。需要验证码时，用 `akb_run` 的 `field: "totp"` 把它注入命令。
 - 写入工具不接受值：调用参数本身就在对话里，把密码放进去等于泄露。传入的 `password` 之类的多余字段会被忽略，不会存储。需要写入指定值时，用命令行的标准输入方式。
-- `akb_run` 不经过 shell，没有标准输入；`command` 里程序和参数分开给。默认 120 秒超时，最长 600 秒，超时报告退出码 124。POSIX 下先向命令的独立进程组发送 TERM，宽限 2 秒后发送 KILL；Windows 使用系统 `taskkill /T /F` 终止进程树。终止后最多再等待 2 秒排空输出。主动脱离进程组的后代不在 POSIX 终止保证内，这不是沙箱。每路输出最多保留 64 KiB，超出时标明被截断，捕获缓冲区不会随丢弃的输出增长。
+- `akb_run` 的 `command` 分别传入程序和参数，以无标准输入的方式直接执行程序。`timeout_seconds` 覆盖排队、获取 profile 锁、在线同步、凭据解析和命令执行。默认 120 秒，最长 600 秒，超时返回 `timed_out: true` 和 `exit_code: 124`。对于已启动的命令，POSIX 会先向进程组发送 TERM，宽限 2 秒后发送 KILL，Windows 使用系统 `taskkill /T /F` 终止进程树。终止后最多再等待 2 秒排空输出。主动脱离进程组的后代不在 POSIX 终止保证内。每路输出最多保留 64 KiB，超出时标明截断。
 - `--read-only` 只提供 `akb_status`、`akb_find`、`akb_show`、`akb_run`、`akb_passkey_assert`。
-- 调用在服务进程内逐个执行：前台模式下会话密钥暂存在进程环境里，并发会互相取走。
+- 保险库操作在 MCP 进程内串行，避免并发修改进程环境中的会话密钥。凭据解析结束后，子命令可并行执行。
 - 审计日志照常记录，`akb_run` 与命令行 `run` 的记录相同。
 - 协议部分直接实现了 `initialize`、`ping`、`tools/list`、`tools/call`，没有引入 MCP SDK，避免给保管密钥的工具带入一整套依赖。只用手写的 JSON-RPC 客户端验证过，还没有用真实的 MCP 客户端试过。
 - `run` 的打码只能挡住原样、JSON、URL、base64、hex 等常见形式。agent 能自己写命令，若故意把值倒序、拆开或加密后输出，打码识别不了。这是“防止意外泄露”，不是对抗恶意 agent 的沙箱。
@@ -255,6 +254,7 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 - 服务器必须使用 HTTPS，包括本地测试。私有 CA 可通过 Node 的 `NODE_EXTRA_CA_CERTS` 指向受信任证书。
 - 默认数据目录为 `~/.agentkeybox/profiles/<profile>/bw`，可用 `AKB_HOME` 隔离。每个 profile 的操作串行，避免并发进程覆盖同一个本地数据库。
 - 首次登录或执行 `auth unlock` 后，macOS 把 Bitwarden 会话恢复密钥交给 Keychain，Windows 交给当前用户的 Credential Manager。后续命令可恢复会话。主密码和会话恢复密钥不写入 profile。上游仍维护登录令牌和加密保险库。
+- macOS 更新时配套安装 `akb` 和 `akb-keychain`。如果 Keychain 仍将会话访问权限绑定到旧助手，运行一次 `akb auth unlock` 把新会话绑定到当前助手。
 - 锁屏、切换用户或状态无法确认时，AKB 拒绝读取；返回结果前会再次检查。Windows 还会拒绝会话已断开和没有交互桌面的调用。手动 `auth lock` 或 `auth logout` 先持久化撤销状态，再移除已保存的密钥；删除失败会报错，不会默默宣称成功，旧会话也不会被后续命令恢复。可以另外设置时间上限（见下）。系统凭据存储不可访问时，分别返回 `KEYCHAIN_UNAVAILABLE` 或 `CREDENTIAL_STORE_UNAVAILABLE`。操作系统用户仍是信任边界。
 - Windows 和 macOS 默认不设时间上限，会话一直保留到桌面锁屏或手动锁定。想让它更早结束，可以设置上限：
 
@@ -333,11 +333,11 @@ npx tsc --noEmit -p apps/cli/tsconfig.json
 node apps/cli/scripts/agentkeybox-e2e.mjs
 ```
 
-单元测试和类型检查也是 CNB 流水线（`.cnb.yml`）在每次推送和合并请求里跑的内容，另外还有一次 `build:akb` 构建。流水线不跑端到端，因为它需要 Docker 和 OpenSSL，在 Windows 和 macOS 上还需要交互桌面，所以端到端是手动步骤。核实时的 20 次流水线运行全部成功；之后的运行请直接看 CNB 上的结果。
+CNB 流水线（`.cnb.yml`）在每次推送和合并请求时运行单元测试、类型检查和 `build:akb`。GitHub Actions 的 AgentKeybox CI 还会在无桌面会话的 Ubuntu runner 上对临时 Vaultwarden 运行端到端脚本。macOS 和 Windows 可以在交互桌面中手动运行同一脚本。
 
 `policy.spec` 的 POSIX 文件权限位断言（期望 0600）只在 POSIX 平台执行：Windows 报告 0666，私有访问由 profile 目录的 DACL 检查保证，该断言在 Windows 上跳过。2026-11-23 在 Windows 上 167 项单元测试全部通过，类型检查无错误。
 
-集成脚本启动仅绑定 loopback 的临时 Vaultwarden Docker 容器，使用固定镜像 digest、随机生成账户和凭据，并在结束后清理测试目录与容器。它不会使用用户已有仓库。测试中的独立加密代码只生成测试夹具，不进入产品构建。目前共 34 项检查（脚本里有 36 处 `pass()`，其中 2 处是平台二选一和 API Key 分支），覆盖登录和会话、API Key 登录、读取、`run`、按网址查找、TOTP、新建与修改、SSH 密钥的生成与导入及轮换、删除与恢复、MCP、通行密钥的签名与新建、审计日志、会话时长限制，以及断网时不返回缓存凭据。
+集成脚本使用固定镜像 digest 启动临时 Vaultwarden 容器，默认绑定回环地址。它随机生成测试账户和凭据，并在结束后清理测试目录与容器。默认 37 项检查，涵盖登录和会话、精确读取、等价域名、凭据注入、命令超时、写入冲突重试、通行密钥创建和撤销、审计日志，以及断网时拒绝读取。Windows 实际锁屏是额外的可选检查。
 
 在 Windows 上运行端到端的前提，都是实际踩过的：
 

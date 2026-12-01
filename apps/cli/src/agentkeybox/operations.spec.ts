@@ -3,6 +3,7 @@ import { Writable } from "node:stream";
 import { AuditRecord } from "./audit";
 import { runCommand, serialized } from "./operations";
 import { AkbError } from "./protocol";
+import * as run from "./run";
 
 describe("serialized", () => {
   it("never overlaps two operations, and keeps going after a failure", async () => {
@@ -50,7 +51,7 @@ describe("runCommand", () => {
       { stdin: "ignore" },
     );
     expect(code).toBe(4);
-    expect(perform).toHaveBeenCalledWith("resolve", { specs: JSON.stringify(specs) });
+    expect(perform).toHaveBeenCalledWith("resolve", { specs: JSON.stringify(specs) }, undefined);
     expect(out.join("")).toBe("[REDACTED:TOKEN]\n");
     expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({ op: "run", outcome: "ok", exit_code: 4 });
@@ -65,6 +66,68 @@ describe("runCommand", () => {
       runCommand(perform, audit, () => {}, [node, "-e", "1"], specs),
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
     expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("times out a queued run without resolving its secrets later", async () => {
+    let finish: () => void;
+    const busy = new Promise<void>((resolve) => (finish = resolve));
+    const lookup = jest.fn().mockReturnValueOnce(busy);
+    const perform = serialized(lookup);
+    const first = perform("status");
+
+    await expect(
+      runCommand(perform, jest.fn(), () => {}, [node, "-e", "process.exit(99)"], specs, undefined, {
+        timeoutMs: 25,
+      }),
+    ).resolves.toBe(run.TIMEOUT_EXIT_CODE);
+    finish();
+    await first;
+    await perform("status");
+    expect(lookup.mock.calls.map(([operation]) => operation)).toEqual(["status", "status"]);
+  });
+
+  it("aborts active resolution and keeps later requests queued until cleanup finishes", async () => {
+    let finish: () => void;
+    const cleanup = new Promise<void>((resolve) => (finish = resolve));
+    const resolve = jest.fn(async (_operation, _args, signal?: AbortSignal) => {
+      if (signal) {
+        await cleanup;
+      }
+      return { values: { TOKEN: "fixture" } };
+    });
+    const perform = serialized(resolve);
+    const audit = jest.fn();
+    await expect(
+      runCommand(perform, audit, () => {}, [node, "-e", "process.exit(99)"], specs, undefined, {
+        timeoutMs: 25,
+      }),
+    ).resolves.toBe(run.TIMEOUT_EXIT_CODE);
+    const later = perform("status");
+    expect(resolve.mock.calls).toHaveLength(1);
+    expect(resolve.mock.calls[0][2]?.aborted).toBe(true);
+    finish();
+    await later;
+    expect(resolve.mock.calls.map(([operation]) => operation)).toEqual(["resolve", "status"]);
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("passes the remaining request time to the child process", async () => {
+    const timeoutMs = 10_000;
+    const resolve = async () => {
+      await new Promise((finish) => setTimeout(finish, 30));
+      return { values: { TOKEN: "fixture" } };
+    };
+    const spawn = jest.spyOn(run, "runWithSecrets").mockResolvedValue(0);
+    try {
+      await expect(
+        runCommand(resolve, jest.fn(), () => {}, [node], specs, undefined, { timeoutMs }),
+      ).resolves.toBe(0);
+      const childTimeout = spawn.mock.calls[0][3]?.timeoutMs;
+      expect(childTimeout).toBeGreaterThan(0);
+      expect(childTimeout).toBeLessThanOrEqual(timeoutMs - 20);
+    } finally {
+      spawn.mockRestore();
+    }
   });
 
   it("records a command that could not start, and warns when the record fails", async () => {

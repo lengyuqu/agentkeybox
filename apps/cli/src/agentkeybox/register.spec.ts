@@ -123,9 +123,10 @@ describe("registering a passkey: what is refused before anything is created", ()
 });
 
 describe("discarding a passkey whose registration failed", () => {
+  const storedId = "00000000-0000-4000-8000-000000000123";
   const pending = {
     cipher_id: "login-1",
-    credential_id: "cred-1",
+    credential_id: Buffer.from(storedId.replace(/-/g, ""), "hex").toString("base64url"),
     created_at: "2026-11-26T00:00:00.000Z",
   };
 
@@ -139,13 +140,21 @@ describe("discarding a passkey whose registration failed", () => {
     return { ...state, dir };
   }
 
-  it("removes exactly the pending passkey and clears the record", async () => {
-    const { backend, dir } = discardFixture([{ rpId: "example.com", credentialId: "cred-1" }]);
-    const result = await backend.dispatch({ operation: "discard" });
-    expect(result).toEqual({ discarded: true, id: "login-1" });
-    expect(loadPendingPasskey(dir)).toBeUndefined();
-    expect(fs.existsSync(path.join(dir, "pending-passkey.json"))).toBe(false);
-  });
+  it.each([storedId, `b64.${pending.credential_id}`])(
+    "matches the WebAuthn ID to the stored credential %s and removes only that credential",
+    async (credentialId) => {
+      const other = { rpId: "example.com", credentialId: "00000000-0000-4000-8000-000000000456" };
+      const { backend, dir, login } = discardFixture([
+        other,
+        { rpId: "example.com", credentialId },
+      ]);
+      const result = await backend.dispatch({ operation: "discard" });
+      expect(result).toEqual({ discarded: true, id: "login-1" });
+      expect(login.login.fido2Credentials).toEqual([other]);
+      expect(loadPendingPasskey(dir)).toBeUndefined();
+      expect(fs.existsSync(path.join(dir, "pending-passkey.json"))).toBe(false);
+    },
+  );
 
   it("refuses when no registration is pending", async () => {
     const state = fixture();
@@ -157,7 +166,7 @@ describe("discarding a passkey whose registration failed", () => {
 
   it("never removes a passkey someone else put there in the meantime", async () => {
     const { backend, dir } = discardFixture([
-      { rpId: "example.com", credentialId: "someone-elses" },
+      { rpId: "example.com", credentialId: "00000000-0000-4000-8000-000000000456" },
     ]);
     await expect(backend.dispatch({ operation: "discard" })).rejects.toMatchObject({
       code: "PASSKEY_CHANGED",

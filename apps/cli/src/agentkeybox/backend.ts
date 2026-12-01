@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { filter, firstValueFrom, timeout } from "rxjs";
 
@@ -7,6 +8,7 @@ import { Fido2AlgorithmIdentifier } from "@bitwarden/common/platform/abstraction
 import { parseCredentialId } from "@bitwarden/common/platform/services/fido2/credential-id-utils";
 import { isValidRpId } from "@bitwarden/common/platform/services/fido2/domain-utils";
 import { Fido2AuthenticatorService } from "@bitwarden/common/platform/services/fido2/fido2-authenticator.service";
+import { Fido2Utils } from "@bitwarden/common/platform/services/fido2/fido2-utils";
 import { UserId } from "@bitwarden/common/types/guid";
 import { CipherRepromptType, CipherType } from "@bitwarden/common/vault/enums";
 import { Cipher } from "@bitwarden/common/vault/models/domain/cipher";
@@ -97,11 +99,13 @@ export class Backend {
     private idleMs: number | null = defaultPolicy.idle_ms,
     private maxMs: number | null = defaultPolicy.max_ms,
     private readonly readScreen = screenState,
+    private readonly signal?: AbortSignal,
   ) {}
 
   /** TOTP codes come from the upstream SDK; AKB only handles timing. */
   private readonly totp: TotpGenerator = async (seed, minValidSeconds) => {
     const generate = async (): Promise<TotpCode | undefined> => {
+      this.signal?.throwIfAborted();
       // Take the time first: the code belongs to the window that was current when it was made.
       const now = Math.floor(Date.now() / 1000);
       try {
@@ -115,14 +119,18 @@ export class Backend {
     let result = await generate();
     if (result && result.expiresIn < minValidSeconds) {
       // A code about to expire may be rejected by the time the command uses it.
-      await new Promise((resolve) => setTimeout(resolve, result.expiresIn * 1000 + 250));
+      await delay(result.expiresIn * 1000 + 250, undefined, { signal: this.signal });
       result = await generate();
     }
     return result;
   };
 
   /** The synced vault as decrypted views, read only after a successful online sync. */
-  private async loadItems(userId: UserId, trashed = false): Promise<CipherView[]> {
+  private async loadItems(
+    userId: UserId,
+    trashed = false,
+    ids?: readonly string[],
+  ): Promise<CipherView[]> {
     const s = this.services;
     // Do not use getAllDecrypted's list cache: it can return [] on SDK errors,
     // which would misreport decryption failures as missing accounts. Decrypt the
@@ -139,15 +147,24 @@ export class Backend {
       throw new AkbError("SYNC_STATE_TIMEOUT", "Synced vault state is not ready.", 8);
     });
     requireActiveScreen(await this.readScreen());
-    const records = Object.values(encrypted)
+    this.signal?.throwIfAborted();
+    const data =
+      ids === undefined
+        ? Object.values(encrypted)
+        : [...new Set(ids)].flatMap((id) =>
+            Object.prototype.hasOwnProperty.call(encrypted, id) ? [encrypted[id]] : [],
+          );
+    const records = data
       .map((data) => new Cipher(data))
       .filter((item) => (item.deletedDate != null) === trashed && !item.isPartial);
     const items: CipherView[] = [];
     try {
       for (const record of records) {
+        this.signal?.throwIfAborted();
         items.push(await s.cipherService.decrypt(record, userId));
       }
     } catch {
+      this.signal?.throwIfAborted();
       throw new AkbError(
         "DECRYPT_FAILED",
         "Unable to decrypt vault records; no credentials returned.",
@@ -255,10 +272,9 @@ export class Backend {
         ? await this.generatePassword(change.length)
         : (change.value as string);
     }
-    let current = items;
+    let view = selectItem(items, change.ref);
+    const id = view.id;
     for (let attempt = 0; ; attempt++) {
-      const found = selectItem(current, change.ref);
-      const view = current.find((item) => item.id === found.id) as CipherView;
       if (sshMaterial) {
         applySshKey(view, sshMaterial);
       } else {
@@ -272,11 +288,12 @@ export class Backend {
         return metadata(updated);
       } catch (error) {
         const failure = writeFailure(error);
-        // Setting a field is idempotent, so one retry on fresh data is safe.
         if (failure.code !== "WRITE_CONFLICT" || attempt > 0) {
           throw failure;
         }
-        current = await this.loadItems(userId);
+        // Refresh revisions and permissions, then reapply the change to the same item.
+        await this.syncVault();
+        view = selectItem(await this.loadItems(userId, false, [id]), change.ref);
       }
     }
   }
@@ -433,7 +450,7 @@ export class Backend {
     if (!pending) {
       throw new AkbError("NO_PENDING_PASSKEY", "There is no passkey registration to discard.", 5);
     }
-    const items = await this.loadItems(userId);
+    const items = await this.loadItems(userId, false, [pending.cipher_id]);
     const view = items.find((item) => item.id === pending.cipher_id);
     if (!view || view.type !== CipherType.Login || !view.login) {
       clearPendingPasskey(this.profileDir);
@@ -441,7 +458,11 @@ export class Backend {
     }
     assertEditable(view);
     const credentials = view.login.fido2Credentials ?? [];
-    if (credentials[0]?.credentialId !== pending.credential_id) {
+    const index = credentials.findIndex(({ credentialId }) => {
+      const id = credentialId ? parseCredentialId(credentialId) : undefined;
+      return id != null && Fido2Utils.arrayToString(id) === pending.credential_id;
+    });
+    if (index === -1) {
       // Someone replaced the passkey in between: leave their credential alone.
       clearPendingPasskey(this.profileDir);
       throw new AkbError(
@@ -450,7 +471,7 @@ export class Backend {
         6,
       );
     }
-    view.login.fido2Credentials = [];
+    view.login.fido2Credentials = credentials.filter((_, position) => position !== index);
     try {
       await this.services.cipherService.updateWithServer(view, userId);
     } catch (error) {
@@ -565,6 +586,7 @@ export class Backend {
   }
 
   async dispatch(request: Request): Promise<unknown> {
+    this.signal?.throwIfAborted();
     await this.expire();
     const s = this.services;
     const a = request.args ?? {};
@@ -731,6 +753,7 @@ export class Backend {
     try {
       result = await this.access(request, state, targets);
     } catch (error) {
+      this.signal?.throwIfAborted();
       this.record({
         op: request.operation,
         outcome: "error",
@@ -796,6 +819,23 @@ export class Backend {
     }
   }
 
+  private async syncVault() {
+    this.signal?.throwIfAborted();
+    try {
+      if (!(await this.services.syncService.fullSync(true, true))) {
+        throw new Error("Incomplete sync");
+      }
+    } catch {
+      this.signal?.throwIfAborted();
+      throw new AkbError(
+        "SYNC_FAILED",
+        "Online sync failed; cached credentials were not returned.",
+        8,
+      );
+    }
+    this.signal?.throwIfAborted();
+  }
+
   private async access(
     request: Request,
     state: AuthenticationStatus,
@@ -858,18 +898,7 @@ export class Backend {
       this.notifyLocked();
       throw new AkbError("VAULT_LOCKED", "Run akb auth unlock in your terminal.", 4);
     }
-    // MVP deliberately requires a fresh successful online sync for all vault reads.
-    try {
-      if (!(await s.syncService.fullSync(true, true))) {
-        throw new Error("Incomplete sync");
-      }
-    } catch {
-      throw new AkbError(
-        "SYNC_FAILED",
-        "Online sync failed; cached credentials were not returned.",
-        8,
-      );
-    }
+    await this.syncVault();
     if (request.operation === "sync") {
       requireActiveScreen(await this.readScreen());
       this.accessedAt = Date.now();
@@ -879,7 +908,19 @@ export class Backend {
     if (!account) {
       throw new AkbError("AUTH_REQUIRED", "Log in again.", 3);
     }
-    const items = await this.loadItems(account.id, trashed);
+    const directRef =
+      doomed ??
+      passkey?.ref ??
+      registration?.ref ??
+      change?.ref ??
+      (["show", "get"].includes(request.operation) ? a.ref : undefined);
+    const refs = secretSpecs?.map((spec) => spec.ref) ?? (directRef ? [directRef] : []);
+    const ids =
+      refs.length > 0 && refs.every((ref) => ref.startsWith("id:"))
+        ? refs.map((ref) => ref.slice(3))
+        : undefined;
+    const items =
+      request.operation === "discard" ? [] : await this.loadItems(account.id, trashed, ids);
     let result: unknown;
     if (request.operation === "list") {
       // Upstream's matcher applies the vault's equivalent-domain and URI match rules. It is
@@ -942,6 +983,7 @@ export class Backend {
     }
     // The Mac can lock while the network request or decryption is in flight.
     requireActiveScreen(await this.readScreen());
+    this.signal?.throwIfAborted();
     this.accessedAt = Date.now();
     return result;
   }

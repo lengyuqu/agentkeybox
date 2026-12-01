@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import * as lockfile from "proper-lockfile";
 import { of } from "rxjs";
 
 import { AuthenticationStatus } from "@bitwarden/common/auth/enums/authentication-status";
@@ -85,4 +86,22 @@ it("does not report auth lock success when credential cleanup fails", async () =
   );
   expect(ServiceContainer).not.toHaveBeenCalled();
   expect(process.env.BW_SESSION).toBeUndefined();
+});
+
+it("abandons a profile lock wait when the request is canceled", async () => {
+  const release = await lockfile.lock(dir, { realpath: false });
+  const controller = new AbortController();
+  const cancel = setTimeout(() => controller.abort(), 25);
+  try {
+    await expect(
+      runForegroundCommand("test", { operation: "resolve" }, controller.signal),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(storedSession).not.toHaveBeenCalled();
+    expect(ServiceContainer).not.toHaveBeenCalled();
+  } finally {
+    clearTimeout(cancel);
+    await release();
+  }
+  const releaseNext = await lockfile.lock(dir, { realpath: false });
+  await releaseNext();
 });

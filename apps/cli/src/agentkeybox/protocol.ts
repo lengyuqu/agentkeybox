@@ -119,7 +119,7 @@ export function metadata(item: Item) {
 }
 
 /** Find one item by exact reference. `trashed` looks among deleted items instead of live ones. */
-export function selectItem(items: Item[], ref: string, trashed = false): Item {
+export function selectItem<T extends Item>(items: T[], ref: string, trashed = false): T {
   if (!ref?.startsWith("id:") && !ref?.startsWith("ref:")) {
     throw new AkbError("INVALID_REFERENCE", "Use id:<uuid> or ref:<exact-reference>.", 2);
   }

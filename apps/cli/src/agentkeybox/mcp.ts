@@ -185,7 +185,7 @@ const TOOLS: Tool[] = [
           type: "integer",
           minimum: 1,
           maximum: MAX_TIMEOUT_SECONDS,
-          description: `Default ${DEFAULT_TIMEOUT_SECONDS}.`,
+          description: `Total time for queuing, vault sync and command execution. Default ${DEFAULT_TIMEOUT_SECONDS}.`,
         },
       },
       required: ["env", "command"],

@@ -94,7 +94,6 @@ AKB 要求 profile 目录归当前用户所有且权限私有。管理员终端�
 以仓库 `AGENTKEYBOX.md` 为准。未验证/未实现：
 
 - 真实浏览器、真实网站、真实 MCP 客户端端到端（MCP 只用手写 JSON-RPC 客户端核对）
-- 写入冲突后重试的真实服务端路径（仅单元测试覆盖）
 - 标准用户 / UAC 开启的 Windows 环境（验证机是内置 Administrator、UAC 关闭）
 - 真实 Linux 桌面 + 普通用户（端到端在 Docker root 容器里）
 - 二次验证账户、组织共享条目、只读集合、Argon2 账户联调
