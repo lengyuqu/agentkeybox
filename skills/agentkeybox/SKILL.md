@@ -45,7 +45,7 @@ Windows 上若读取报 `akb-credentials.exe` 相关失败，需带助手重新�
 ## 决策树：该用哪个接口
 
 - **只是找账号、看有哪些字段** → `account list` / `account show`（只返回元数据，无值）
-- **为导入或手建条目归类** → 查阅 [文件夹命令](references/commands.md#文件夹)，用条目 ID 移动分类范围内的条目
+- **查找子目录或整理导入条目** → 查阅 [文件夹命令](references/commands.md#文件夹)，用目录路径查询，用条目 ID 移动或设置用途
 - **用凭据执行命令（最常见）** → `run`，值注入环境变量，输出自动打码
 - **人要手动复制一个值** → 让人在终端自己跑 `credential get`，agent 不代劳
 - **代码里要集成、不想拼命令行** → `akb mcp`，通过 MCP 工具调用（`akb_run` 是唯一使用值的工具）

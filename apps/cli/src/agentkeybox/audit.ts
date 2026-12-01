@@ -45,7 +45,7 @@ export function auditSelector(text: string | undefined): string | undefined {
 
 const FIELD =
   // eslint-disable-next-line no-control-regex
-  /^(password|username|notes|private_key|public_key|totp|passkey|custom:[^\u0000-\u001f]{1,200})$/;
+  /^(password|username|notes|private_key|public_key|totp|passkey|purpose|custom:[^\u0000-\u001f]{1,200})$/;
 
 /** Keep the field name only when it is one the vault understands. */
 export function auditField(text: string | undefined): string | undefined {

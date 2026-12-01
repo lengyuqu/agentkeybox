@@ -27,6 +27,7 @@ import { AuditRecord, auditField, AuditSink, auditSelector, AuditTarget, noAudit
 import {
   FolderInfo,
   folderMetadata,
+  folderTreeIds,
   parseFolderSelection,
   selectFolder,
   validateFolderName,
@@ -49,6 +50,7 @@ import {
   Item,
   metadata,
   normalizeUrl,
+  parsePurpose,
   parseSecretSpecsPayload,
   reference,
   Request,
@@ -148,7 +150,7 @@ export class Backend {
     userId: UserId,
     trashed = false,
     ids?: readonly string[],
-    folderId?: string | null,
+    folderIds?: ReadonlySet<string | null>,
   ): Promise<Cipher[]> {
     const s = this.services;
     // Do not use getAllDecrypted's list cache: it can return [] on SDK errors,
@@ -179,7 +181,7 @@ export class Backend {
         (item) =>
           (item.deletedDate != null) === trashed &&
           !item.isPartial &&
-          (folderId === undefined || (item.folderId ?? null) === folderId),
+          (folderIds === undefined || folderIds.has(item.folderId ?? null)),
       );
   }
 
@@ -187,9 +189,9 @@ export class Backend {
     userId: UserId,
     trashed = false,
     ids?: readonly string[],
-    folderId?: string | null,
+    folderIds?: ReadonlySet<string | null>,
   ): Promise<CipherView[]> {
-    const records = await this.loadRecords(userId, trashed, ids, folderId);
+    const records = await this.loadRecords(userId, trashed, ids, folderIds);
     const items: CipherView[] = [];
     try {
       for (const record of records) {
@@ -961,6 +963,11 @@ export class Backend {
     const folderSelection = ["create", "list", "move"].includes(request.operation)
       ? parseFolderSelection(a, request.operation === "move")
       : undefined;
+    const recursive = request.operation === "list" && a.recursive === "1";
+    if (recursive && typeof folderSelection !== "string") {
+      throw new AkbError("INVALID_ARGUMENT", "Recursive queries require a specific folder.", 2);
+    }
+    const purposeFilter = request.operation === "list" ? parsePurpose(a.purpose) : undefined;
     const newFolder =
       request.operation === "folder-create" ? validateFolderName(a.name) : undefined;
     const moveRefs = request.operation === "move" ? parseMoveRefs(a.refs) : undefined;
@@ -1035,10 +1042,9 @@ export class Backend {
       request.operation === "folders" ||
       newFolder !== undefined;
     const folders = needsFolders ? await this.loadFolders(account.id) : undefined;
-    const folderId =
-      typeof folderSelection === "string"
-        ? selectFolder(folders!, folderSelection).id
-        : folderSelection;
+    const selectedFolder =
+      typeof folderSelection === "string" ? selectFolder(folders!, folderSelection) : undefined;
+    const folderId = selectedFolder?.id ?? (folderSelection === null ? null : undefined);
     if (request.operation === "folders") {
       return this.finishAccess([...folders!.values()]);
     }
@@ -1060,15 +1066,16 @@ export class Backend {
       (["show", "get"].includes(request.operation) ? a.ref : undefined);
     const refs = secretSpecs?.map((spec) => spec.ref) ?? (directRef ? [directRef] : []);
     const ids = exactItemIds(refs);
+    const folderIds =
+      request.operation === "list" && folderId !== undefined
+        ? recursive
+          ? folderTreeIds(folders!, selectedFolder!)
+          : new Set([folderId])
+        : undefined;
     const items =
       request.operation === "discard"
         ? []
-        : await this.loadItems(
-            account.id,
-            trashed,
-            ids,
-            request.operation === "list" ? folderId : undefined,
-          );
+        : await this.loadItems(account.id, trashed, ids, folderIds);
     let result: unknown;
     if (request.operation === "list") {
       // Upstream's matcher applies the vault's equivalent-domain and URI match rules. It is
@@ -1085,10 +1092,11 @@ export class Backend {
         }))
         .filter(
           (item) =>
-            !a.search ||
-            [item.name, item.ref, item.username].some((v) =>
-              v?.toLowerCase().includes(a.search.toLowerCase()),
-            ),
+            (purposeFilter === undefined || item.purpose === purposeFilter) &&
+            (!a.search ||
+              [item.name, item.ref, item.username].some((v) =>
+                v?.toLowerCase().includes(a.search.toLowerCase()),
+              )),
         );
     } else if (doomed) {
       result = await this.remove(items, doomed, account.id);

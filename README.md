@@ -118,6 +118,8 @@ There is deliberately **no tool that returns a password, TOTP code, private key,
 
 Use `akb_folders` to list folders and `akb_find` with `folder: null` to find unfiled imports. `akb_move` files existing items by ID. The CLI provides the same workflow through `folder list`, `account list --unfiled`, and `item move`.
 
+Use `recursive: true` with a folder to search its subfolders. `akb_set_purpose` labels an existing item. For example, `akb_find` can filter a folder tree to `purpose: "api-token"`, then show the field to use for the token.
+
 ## Security model & limitations
 
 What AgentKeybox is designed to do:
