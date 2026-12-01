@@ -21,6 +21,9 @@ jest.mock("../auth/commands/login.command", () => ({ LoginCommand: jest.fn() }))
 jest.mock("../key-management/commands/unlock.command", () => ({ UnlockCommand: jest.fn() }));
 jest.mock("../platform/commands/config.command", () => ({ ConfigCommand: jest.fn() }));
 jest.mock("./session-store");
+jest.mock("./native-helper", () => ({
+  runNativeHelper: jest.fn().mockResolvedValue({ status: 0, stdout: "" }),
+}));
 jest.mock("./profile", () => ({ profileDirectory: jest.fn() }));
 jest.mock("./screen", () => ({
   ...jest.requireActual("./screen"),
