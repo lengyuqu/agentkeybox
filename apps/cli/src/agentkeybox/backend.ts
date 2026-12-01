@@ -120,6 +120,7 @@ export class Backend {
     private maxMs: number | null = defaultPolicy.max_ms,
     private readonly readScreen = screenState,
     private readonly signal?: AbortSignal,
+    private readonly profile = "default",
   ) {}
 
   /** TOTP codes come from the upstream SDK; AKB only handles timing. */
@@ -229,7 +230,7 @@ export class Backend {
     const s = this.services;
     const key = await firstValueFrom(s.keyService.userKey$(userId));
     if (!key) {
-      throw new AkbError("VAULT_LOCKED", "Run akb auth unlock in your terminal.", 4);
+      throw this.unlockRequired();
     }
     const view = new FolderView();
     view.name = name;
@@ -542,7 +543,7 @@ export class Backend {
       credential_id: created.credential_id,
       created_at: new Date().toISOString(),
     });
-    return created;
+    return { ...created, registration_id: "reg:" + created.credential_id };
   }
 
   /**
@@ -551,15 +552,18 @@ export class Backend {
    * recognise. This removes exactly that credential, and refuses when the login's current
    * passkey is not the one AKB created.
    */
-  private async discardPasskey(userId: UserId): Promise<unknown> {
-    const pending = loadPendingPasskey(this.profileDir);
+  private async discardPasskey(userId: UserId, registrationId: string): Promise<unknown> {
+    // The prefix keeps a base64url ID starting with "-" usable as a CLI argument.
+    // Older clients can supply the public credential_id from their creation response.
+    const credentialId = registrationId.replace(/^reg:/, "");
+    const pending = loadPendingPasskey(this.profileDir, credentialId);
     if (!pending) {
       throw new AkbError("NO_PENDING_PASSKEY", "There is no passkey registration to discard.", 5);
     }
     const items = await this.loadItems(userId, false, [pending.cipher_id]);
     const view = items.find((item) => item.id === pending.cipher_id);
     if (!view || view.type !== CipherType.Login || !view.login) {
-      clearPendingPasskey(this.profileDir);
+      clearPendingPasskey(this.profileDir, credentialId);
       throw new AkbError("NOT_FOUND", "The login that held the pending passkey is gone.", 5);
     }
     assertEditable(view);
@@ -570,7 +574,7 @@ export class Backend {
     });
     if (index === -1) {
       // Someone replaced the passkey in between: leave their credential alone.
-      clearPendingPasskey(this.profileDir);
+      clearPendingPasskey(this.profileDir, credentialId);
       throw new AkbError(
         "PASSKEY_CHANGED",
         "The login no longer holds the pending passkey; nothing was removed.",
@@ -583,7 +587,7 @@ export class Backend {
     } catch (error) {
       throw writeFailure(error);
     }
-    clearPendingPasskey(this.profileDir);
+    clearPendingPasskey(this.profileDir, credentialId);
     return { discarded: true, id: view.id };
   }
 
@@ -646,6 +650,22 @@ export class Backend {
     }
   }
 
+  private loginRequired() {
+    return new AkbError(
+      "AUTH_REQUIRED",
+      `Run akb --profile ${this.profile} auth login --email <email> in your terminal.`,
+      3,
+    );
+  }
+
+  private unlockRequired() {
+    return new AkbError(
+      "VAULT_LOCKED",
+      `Run akb --profile ${this.profile} auth unlock in your terminal.`,
+      4,
+    );
+  }
+
   private async lock() {
     const s = this.services;
     if (await firstValueFrom(s.accountService.activeAccount$)) {
@@ -663,6 +683,7 @@ export class Backend {
     const screen = await this.readScreen();
     const screenBlocksAccess = screen === "locked" || screen === "unavailable";
     return {
+      profile: this.profile,
       status:
         state === AuthenticationStatus.Unlocked && screenBlocksAccess
           ? "locked"
@@ -729,11 +750,19 @@ export class Backend {
       }
       case "login": {
         if (state !== AuthenticationStatus.LoggedOut) {
-          throw new AkbError("ALREADY_LOGGED_IN", "Use auth unlock or auth logout.", 3);
+          throw new AkbError(
+            "ALREADY_LOGGED_IN",
+            `Use akb --profile ${this.profile} auth unlock or akb --profile ${this.profile} auth logout.`,
+            3,
+          );
         }
         const environment = await firstValueFrom(s.environmentService.environment$);
         if (!environment.getUrls().base) {
-          throw new AkbError("NOT_CONFIGURED", "Run akb config server <url> first.", 2);
+          throw new AkbError(
+            "NOT_CONFIGURED",
+            `Run akb --profile ${this.profile} config server <url> first.`,
+            2,
+          );
         }
         if (!a.email && !a.client_id) {
           throw new AkbError("INPUT_REQUIRED", "Email and password are required.", 2);
@@ -803,7 +832,7 @@ export class Backend {
       }
       case "unlock": {
         if (state === AuthenticationStatus.LoggedOut) {
-          throw new AkbError("AUTH_REQUIRED", "Run akb auth login.", 3);
+          throw this.loginRequired();
         }
         requireActiveScreen(await this.readScreen());
         if (state === AuthenticationStatus.Unlocked) {
@@ -963,6 +992,13 @@ export class Backend {
     const folderSelection = ["create", "list", "move"].includes(request.operation)
       ? parseFolderSelection(a, request.operation === "move")
       : undefined;
+    if (request.operation === "discard" && !a.registration_id) {
+      throw new AkbError(
+        "INVALID_ARGUMENT",
+        "Provide the registration_id returned by passkey create.",
+        2,
+      );
+    }
     const recursive = request.operation === "list" && a.recursive === "1";
     if (recursive && typeof folderSelection !== "string") {
       throw new AkbError("INVALID_ARGUMENT", "Recursive queries require a specific folder.", 2);
@@ -1020,12 +1056,12 @@ export class Backend {
       targets.push({ ref: auditSelector(a.ref), field: auditField(a.field) });
     }
     if (state === AuthenticationStatus.LoggedOut) {
-      throw new AkbError("AUTH_REQUIRED", "Run akb auth login.", 3);
+      throw this.loginRequired();
     }
     requireActiveScreen(await this.readScreen());
     if (state !== AuthenticationStatus.Unlocked) {
       this.notifyLocked();
-      throw new AkbError("VAULT_LOCKED", "Run akb auth unlock in your terminal.", 4);
+      throw this.unlockRequired();
     }
     await this.syncVault();
     if (request.operation === "sync") {
@@ -1035,7 +1071,7 @@ export class Backend {
     }
     const account = await firstValueFrom(s.accountService.activeAccount$);
     if (!account) {
-      throw new AkbError("AUTH_REQUIRED", "Log in again.", 3);
+      throw this.loginRequired();
     }
     const needsFolders =
       typeof folderSelection === "string" ||
@@ -1084,7 +1120,7 @@ export class Backend {
       const matchedFolders =
         folders ??
         (matched.some((item) => item.folderId) ? await this.loadFolders(account.id) : undefined);
-      result = matched
+      const entries = matched
         .map((item) => ({
           ...metadata(item),
           ...folderMetadata(item.folderId, matchedFolders),
@@ -1098,6 +1134,20 @@ export class Backend {
                 v?.toLowerCase().includes(a.search.toLowerCase()),
               )),
         );
+      if (a.limit !== undefined) {
+        // Compare immutable IDs with the same ordering for sorting and seeking.
+        const limit = Number(a.limit);
+        const ordered = entries
+          .filter((entry) => a.cursor === undefined || entry.id > a.cursor)
+          .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+        const page = ordered.slice(0, limit);
+        result = {
+          items: page,
+          next_cursor: ordered.length > limit ? page[page.length - 1].id : null,
+        };
+      } else {
+        result = entries;
+      }
     } else if (doomed) {
       result = await this.remove(items, doomed, account.id);
       targets[0].id = (result as { id: string }).id;
@@ -1109,7 +1159,7 @@ export class Backend {
     } else if (registration) {
       result = await this.registerPasskey(items, registration, account.id, targets[0]);
     } else if (request.operation === "discard") {
-      result = await this.discardPasskey(account.id);
+      result = await this.discardPasskey(account.id, a.registration_id);
     } else if (secretSpecs) {
       result = { values: await resolveSecrets(items, secretSpecs, this.totp) };
       secretSpecs.forEach((spec, index) => {

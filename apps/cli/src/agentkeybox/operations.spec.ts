@@ -50,7 +50,7 @@ describe("runCommand", () => {
       },
       { stdin: "ignore" },
     );
-    expect(code).toBe(4);
+    expect(code).toEqual({ exit_code: 4, child_exit_code: 4, started: true, timed_out: false });
     expect(perform).toHaveBeenCalledWith("resolve", { specs: JSON.stringify(specs) }, undefined);
     expect(out.join("")).toBe("[REDACTED:TOKEN]\n");
     expect(records).toHaveLength(1);
@@ -79,7 +79,12 @@ describe("runCommand", () => {
       runCommand(perform, jest.fn(), () => {}, [node, "-e", "process.exit(99)"], specs, undefined, {
         timeoutMs: 25,
       }),
-    ).resolves.toBe(run.TIMEOUT_EXIT_CODE);
+    ).resolves.toEqual({
+      exit_code: run.TIMEOUT_EXIT_CODE,
+      started: false,
+      timed_out: true,
+      child_exit_code: null,
+    });
     finish();
     await first;
     await perform("status");
@@ -101,7 +106,12 @@ describe("runCommand", () => {
       runCommand(perform, audit, () => {}, [node, "-e", "process.exit(99)"], specs, undefined, {
         timeoutMs: 25,
       }),
-    ).resolves.toBe(run.TIMEOUT_EXIT_CODE);
+    ).resolves.toEqual({
+      exit_code: run.TIMEOUT_EXIT_CODE,
+      started: false,
+      timed_out: true,
+      child_exit_code: null,
+    });
     const later = perform("status");
     expect(resolve.mock.calls).toHaveLength(1);
     expect(resolve.mock.calls[0][2]?.aborted).toBe(true);
@@ -117,11 +127,13 @@ describe("runCommand", () => {
       await new Promise((finish) => setTimeout(finish, 30));
       return { values: { TOKEN: "fixture" } };
     };
-    const spawn = jest.spyOn(run, "runWithSecrets").mockResolvedValue(0);
+    const spawn = jest
+      .spyOn(run, "runWithSecrets")
+      .mockResolvedValue({ exit_code: 0, child_exit_code: 0, started: true, timed_out: false });
     try {
       await expect(
         runCommand(resolve, jest.fn(), () => {}, [node], specs, undefined, { timeoutMs }),
-      ).resolves.toBe(0);
+      ).resolves.toEqual({ exit_code: 0, child_exit_code: 0, started: true, timed_out: false });
       const childTimeout = spawn.mock.calls[0][3]?.timeoutMs;
       expect(childTimeout).toBeGreaterThan(0);
       expect(childTimeout).toBeLessThanOrEqual(timeoutMs - 20);

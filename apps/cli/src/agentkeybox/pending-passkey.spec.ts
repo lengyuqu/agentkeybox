@@ -15,7 +15,7 @@ function tempDir(): string {
 
 describe("pending passkey record", () => {
   it("has no record by default", () => {
-    expect(loadPendingPasskey(tempDir())).toBeUndefined();
+    expect(loadPendingPasskey(tempDir(), "cred-1")).toBeUndefined();
   });
 
   it("round-trips the identifiers only", () => {
@@ -26,15 +26,28 @@ describe("pending passkey record", () => {
       created_at: "2026-11-26T00:00:00.000Z",
     };
     savePendingPasskey(dir, value);
-    expect(loadPendingPasskey(dir)).toEqual(value);
+    expect(loadPendingPasskey(dir, "cred-1")).toEqual(value);
     const text = fs.readFileSync(pendingPasskeyPath(dir), "utf8");
     expect(text).not.toMatch(/private|key|secret/i);
   });
 
-  it("ignores a malformed record", () => {
+  it("preserves a malformed record for recovery", () => {
     const dir = tempDir();
     fs.writeFileSync(pendingPasskeyPath(dir), '{"cipher_id":"c1"}');
-    expect(loadPendingPasskey(dir)).toBeUndefined();
+    expect(() => loadPendingPasskey(dir, "cred-1")).toThrow("Cannot read");
+    expect(fs.readFileSync(pendingPasskeyPath(dir), "utf8")).toBe('{"cipher_id":"c1"}');
+  });
+
+  it("keeps an old-format record addressable across another registration", () => {
+    const dir = tempDir();
+    const first = { cipher_id: "a", credential_id: "first", created_at: "before" };
+    const second = { cipher_id: "b", credential_id: "second", created_at: "now" };
+    fs.writeFileSync(pendingPasskeyPath(dir), JSON.stringify(first));
+    savePendingPasskey(dir, second);
+    expect(loadPendingPasskey(dir, "first")).toEqual(first);
+    clearPendingPasskey(dir, "first");
+    expect(loadPendingPasskey(dir, "second")).toEqual(second);
+    expect(loadPendingPasskey(dir, "first")).toBeUndefined();
   });
 
   it("clears the record", () => {
@@ -44,8 +57,8 @@ describe("pending passkey record", () => {
       credential_id: "cred-1",
       created_at: "2026-11-26T00:00:00.000Z",
     });
-    clearPendingPasskey(dir);
-    expect(loadPendingPasskey(dir)).toBeUndefined();
+    clearPendingPasskey(dir, "cred-1");
+    expect(loadPendingPasskey(dir, "cred-1")).toBeUndefined();
   });
 
   // Windows reports POSIX mode 0666 for any new file; private access there comes from the

@@ -1,3 +1,6 @@
+import { CipherRepromptType } from "@bitwarden/common/vault/enums/cipher-reprompt-type";
+import { CipherType } from "@bitwarden/common/vault/enums/cipher-type";
+
 export class AkbError extends Error {
   constructor(
     readonly code: string,
@@ -42,6 +45,7 @@ export interface Item {
   isDeleted?: boolean;
   deletedDate?: unknown;
   viewPassword?: boolean;
+  reprompt?: number;
   login?: {
     username?: string;
     password?: string;
@@ -132,8 +136,45 @@ export function origins(item: Item): string[] {
 export function metadata(item: Item) {
   const labels = item.fields?.filter((field) => field.name === PURPOSE_FIELD);
   const purpose = labels?.length === 1 ? knownPurpose(labels[0].value) : undefined;
+  const active = !item.isDeleted && !item.deletedDate;
+  const custom =
+    item.fields?.filter((field) => field.name && !field.name.startsWith("agentkeybox.")) ?? [];
+  const names = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const { name } of custom) {
+    if (names.has(name!)) {
+      ambiguous.add(name!);
+    }
+    names.add(name!);
+  }
+  const injectable =
+    active && item.viewPassword !== false
+      ? [
+          ...(item.login?.username != null ? ["username"] : []),
+          ...(item.login?.password != null ? ["password"] : []),
+          ...(item.login?.totp?.trim() ? ["totp"] : []),
+          ...(item.notes != null ? ["notes"] : []),
+          ...(item.sshKey?.privateKey != null ? ["private_key"] : []),
+          ...(item.sshKey?.publicKey != null ? ["public_key"] : []),
+          ...custom
+            .filter((f) => f.type !== 3 && f.value != null && !ambiguous.has(f.name!))
+            .map((f) => "custom:" + f.name)
+            .filter((name) => SECRET_FIELD.test(name)),
+        ]
+      : [];
+  const canSign =
+    active &&
+    item.type === CipherType.Login &&
+    item.reprompt === CipherRepromptType.None &&
+    !!item.login?.fido2Credentials?.[0]?.rpId;
   return {
     id: item.id,
+    selector: "id:" + item.id,
+    injectable_fields: injectable,
+    operations: [
+      ...(injectable.length ? ["akb_run"] : []),
+      ...(canSign ? ["akb_passkey_assert"] : []),
+    ],
     ref: reference(item),
     name: item.name,
     type: item.type,
@@ -148,9 +189,7 @@ export function metadata(item: Item) {
       ...(item.login?.totp?.trim() ? ["totp"] : []),
       ...(item.notes != null ? ["notes"] : []),
       ...(item.sshKey?.privateKey != null ? ["private_key", "public_key"] : []),
-      ...(item.fields ?? [])
-        .filter((f) => f.name && !f.name.startsWith("agentkeybox."))
-        .map((f) => `custom:${f.name}`),
+      ...custom.map((f) => "custom:" + f.name),
     ],
   };
 }

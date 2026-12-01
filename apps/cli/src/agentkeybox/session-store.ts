@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { secretServiceAvailable, secretServiceSession } from "./linux-secret-service";
 import { runNativeHelper } from "./native-helper";
@@ -143,7 +143,7 @@ async function nativeSession(dir: string, operation: "read" | "save" | "remove",
       windows
         ? "AKB could not access its session in Windows Credential Manager."
         : operation === "read"
-          ? "AKB could not access its session in macOS Keychain. Run akb auth unlock if you updated the helper."
+          ? `AKB could not access its session in macOS Keychain. Run akb --profile ${basename(dir)} auth unlock if you updated the helper.`
           : "AKB could not access its session in macOS Keychain.",
       4,
     );

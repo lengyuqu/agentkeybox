@@ -151,10 +151,10 @@ printf '%s' "$NEW" | ./akb --profile home item set ref:github/ci --field passwor
 在 MCP 客户端配置（Windows 用 `akb.exe` 完整路径）：
 
 ```json
-{ "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["mcp"] } } }
+{ "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["--profile", "home", "mcp"] } } }
 ```
 
-工具及参数见 [MCP 命令参考](references/commands.md#mcp)。`--read-only` 提供发现、凭据注入和通行密钥签名。写入工具忽略传入的 `password` 之类字段。
+工具及参数见 [MCP 命令参考](references/commands.md#mcp)。`--read-only` 提供发现、凭据注入和通行密钥签名。工具会拒绝未知参数。查找结果中的 `selector` 可直接传给下一步的 `ref`。
 
 ## 审计
 

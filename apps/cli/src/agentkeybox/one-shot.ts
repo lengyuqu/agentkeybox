@@ -75,6 +75,7 @@ export async function runForegroundCommand(
   if (operation === "status" && (initialScreen === "locked" || initialScreen === "unavailable")) {
     return {
       status: "locked",
+      profile,
       screen_state: initialScreen,
       lock_reason: initialScreen === "locked" ? "screen_locked" : "screen_state_unavailable",
     };
@@ -134,7 +135,7 @@ export async function runForegroundCommand(
     signal?.throwIfAborted();
     await services.init({ connectToDesktop: false });
     signal?.throwIfAborted();
-    const backend = new Backend(services, null, null, screenState, signal);
+    const backend = new Backend(services, null, null, screenState, signal, profile);
     // Report the limits that actually apply, so `status` agrees with `session policy show`.
     backend.setPolicy(loadPolicy(dir, noSessionLimits));
     if (process.env.BW_SESSION !== undefined) {

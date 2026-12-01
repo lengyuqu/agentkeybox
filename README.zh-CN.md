@@ -103,7 +103,7 @@ akb --profile home run \
 注册一个 MCP 服务，所有 agent 框架都能用你的保险库——同时对"能看到什么"有硬性限制：
 
 ```json
-{ "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["mcp"] } } }
+{ "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["--profile", "home", "mcp"] } } }
 ```
 
 | 工具                                                                | 作用                                                                |
@@ -119,6 +119,8 @@ akb --profile home run \
 用 `akb_folders` 列出文件夹，给 `akb_find` 传入 `folder: null` 查找未分配文件夹的导入条目，再用 `akb_move` 按条目 ID 归类。CLI 对应 `folder list`、`account list --unfiled` 和 `item move`。
 
 `akb_find` 可用 `recursive: true` 查询子目录。用 `akb_set_purpose` 给已有条目标记用途后，再用 `purpose: "api-token"` 等条件筛选。
+
+把结果中的 `selector` 直接传给下一步的 `ref`。用 `injectable_fields` 选择可注入字段，用 `operations` 确认能否签署 passkey 挑战。`akb_find` 默认每页 50 条，最多 100 条。用相同筛选条件将 `next_cursor` 作为 `cursor` 继续查询。运行仓库命令可指定绝对路径 `cwd`。重试有副作用的命令前，先检查 `started`、`timed_out` 和 `child_exit_code`。网站拒绝 passkey 注册时，把创建结果中的 `registration_id` 传给 `akb_passkey_discard`。
 
 ## 安全模型与限制
 

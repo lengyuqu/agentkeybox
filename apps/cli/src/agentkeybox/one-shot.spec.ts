@@ -21,6 +21,10 @@ it.each([
     await expect(runForegroundCommand("test", { operation: "get" })).rejects.toMatchObject({
       code,
     });
+    await expect(runForegroundCommand("test", { operation: "status" })).resolves.toMatchObject({
+      profile: "test",
+      status: "locked",
+    });
     expect(profileDirectory).not.toHaveBeenCalled();
     expect(storedSession).not.toHaveBeenCalled();
   },

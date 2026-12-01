@@ -3,7 +3,7 @@ import { performance } from "node:perf_hooks";
 import { AuditRecord, auditCommand, auditField, auditSelector, AuditSink } from "./audit";
 import { runForegroundCommand } from "./one-shot";
 import { AkbError, SecretSpec, VAULT_ACCESS } from "./protocol";
-import { runWithSecrets, RunOptions, RunSinks, TIMEOUT_EXIT_CODE } from "./run";
+import { runWithSecrets, RunOptions, RunOutcome, RunSinks, TIMEOUT_EXIT_CODE } from "./run";
 import { requireActiveScreen, screenState } from "./screen";
 
 /** Perform one vault operation and return its data. Failures are thrown as AkbError. */
@@ -52,7 +52,7 @@ export async function runCommand(
   specs: SecretSpec[],
   sinks?: RunSinks,
   options?: RunOptions,
-): Promise<number> {
+): Promise<RunOutcome> {
   const timeoutMs = options?.timeoutMs;
   const deadline = timeoutMs === undefined ? Infinity : performance.now() + timeoutMs;
   const controller = timeoutMs === undefined ? undefined : new AbortController();
@@ -92,7 +92,7 @@ export async function runCommand(
   const remaining = deadline - performance.now();
   if (data === undefined || remaining <= 0) {
     controller?.abort();
-    return TIMEOUT_EXIT_CODE;
+    return { exit_code: TIMEOUT_EXIT_CODE, child_exit_code: null, timed_out: true, started: false };
   }
   const record = (entry: Partial<AuditRecord>) => {
     try {
@@ -112,15 +112,15 @@ export async function runCommand(
       warn("AKB: the run could not be recorded in the audit log.");
     }
   };
-  let exitCode: number;
+  let outcome: RunOutcome;
   try {
     const runOptions =
       timeoutMs === undefined ? options : { ...options, timeoutMs: Math.ceil(remaining) };
-    exitCode = await runWithSecrets(command, data.values, sinks, runOptions);
+    outcome = await runWithSecrets(command, data.values, sinks, runOptions);
   } catch (error) {
     record({ outcome: "error", code: error instanceof AkbError ? error.code : "RUN_FAILED" });
     throw error;
   }
-  record({ exit_code: exitCode });
-  return exitCode;
+  record({ exit_code: outcome.exit_code });
+  return outcome;
 }

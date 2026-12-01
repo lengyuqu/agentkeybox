@@ -64,10 +64,19 @@ it("reports persisted expires_at rather than a zero-clock unlimited session", as
   savePolicy(dir, { idle_ms: 60_000, max_ms: 120_000 });
   saveSessionState(dir, { unlocked_at: now - 30_000, accessed_at: now - 10_000 });
   await expect(runForegroundCommand("test", { operation: "status" })).resolves.toMatchObject({
+    profile: "test",
     status: "unlocked",
     expires_at: new Date(now + 50_000).toISOString(),
   });
   expect(process.env.BW_SESSION).toBeUndefined();
+});
+
+it("includes the selected profile in the vault unlock instruction", async () => {
+  jest.mocked(storedSession).mockResolvedValue(undefined);
+  await expect(runForegroundCommand("work", { operation: "list" })).rejects.toMatchObject({
+    code: "VAULT_LOCKED",
+    message: expect.stringContaining("akb --profile work auth unlock"),
+  });
 });
 
 it("retains outer expiry enforcement before restoring the key", async () => {

@@ -26,7 +26,7 @@ async function run(script: string, secrets: Record<string, string>) {
     out: out.stream,
     err: err.stream,
   });
-  return { code, out: out.text(), err: err.text() };
+  return { code: code.exit_code, out: out.text(), err: err.text() };
 }
 
 describe("runWithSecrets", () => {
@@ -157,6 +157,19 @@ describe("secret specifications", () => {
 });
 
 describe("runWithSecrets options", () => {
+  it("distinguishes an immediate child exit 124 from an AKB timeout", async () => {
+    await expect(
+      runWithSecrets([process.execPath, "-e", "process.exit(124)"], {}, undefined, {
+        timeoutMs: 5000,
+      }),
+    ).resolves.toEqual({
+      exit_code: 124,
+      child_exit_code: 124,
+      started: true,
+      timed_out: false,
+    });
+  });
+
   it("stops a command that outlives its timeout and reports 124", async () => {
     const out = collector();
     const started = Date.now();
@@ -166,7 +179,7 @@ describe("runWithSecrets options", () => {
       { out: out.stream, err: collector().stream },
       { stdin: "ignore", timeoutMs: 700 },
     );
-    expect(code).toBe(TIMEOUT_EXIT_CODE);
+    expect(code).toMatchObject({ exit_code: TIMEOUT_EXIT_CODE, started: true, timed_out: true });
     expect(out.text()).toBe("begin\n");
     expect(Date.now() - started).toBeLessThan(10_000);
   });
@@ -205,7 +218,11 @@ describe("runWithSecrets options", () => {
           { stdin: "ignore", timeoutMs: 900 },
         );
         pids = JSON.parse(out.text().trim());
-        expect(code).toBe(TIMEOUT_EXIT_CODE);
+        expect(code).toMatchObject({
+          exit_code: TIMEOUT_EXIT_CODE,
+          started: true,
+          timed_out: true,
+        });
         expect(Date.now() - started).toBeLessThan(8000);
         expect(pids).toHaveLength(2);
         // A killed orphan can briefly be a zombie until init reaps it on Linux.
@@ -267,7 +284,7 @@ describe("runWithSecrets options", () => {
       { out, err: collector().stream },
       { stdin: "ignore", timeoutMs: 700 },
     );
-    expect(code).toBe(TIMEOUT_EXIT_CODE);
+    expect(code).toMatchObject({ exit_code: TIMEOUT_EXIT_CODE, started: true, timed_out: true });
     expect(out.listenerCount("drain")).toBe(0);
     out.destroy();
   }, 10_000);
@@ -317,7 +334,11 @@ describe("runWithSecrets options", () => {
           { out: collector().stream, err: collector().stream },
           { stdin: "ignore", timeoutMs: 1 },
         );
-        expect(code).toBe(TIMEOUT_EXIT_CODE);
+        expect(code).toMatchObject({
+          exit_code: TIMEOUT_EXIT_CODE,
+          started: true,
+          timed_out: true,
+        });
         expect(spawn).toHaveBeenCalledWith(
           "program",
           [],
@@ -351,7 +372,7 @@ describe("runWithSecrets options", () => {
       { out: out.stream, err: collector().stream },
       { stdin: "ignore" },
     );
-    expect(code).toBe(0);
+    expect(code).toEqual({ exit_code: 0, child_exit_code: 0, started: true, timed_out: false });
     expect(out.text()).toBe("eof\n");
   });
 });

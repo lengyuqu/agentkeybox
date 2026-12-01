@@ -246,8 +246,8 @@ printf '%s' api-token | ./akb --profile home item set "id:<条目ID>" --field pu
 - 通行密钥保存在**已有的登录**里，所以先用 `item create` 建一个。上游的认证器生成 P-256 密钥并随登录一起保存到服务端，AKB 只返回公开的内容：`credential_id`、`client_data_json`、`attestation_object`、`authenticator_data`、`public_key`（SPKI，base64url）、`public_key_algorithm`（-7）。证明格式是 `none`。
 - **不会覆盖已有的通行密钥。** 登录已经有通行密钥时返回 `PASSKEY_EXISTS`：覆盖会让它的主人在网站那边没完成注册时被锁在外面。只读条目、要求重新输入主密码的条目返回 `PERMISSION_DENIED`，不是登录类型的条目返回 `UNSUPPORTED_FIELD`。站点 id 与来源不匹配返回 `INVALID_ORIGIN`。
 - 同样不声称做过用户验证，并总是创建可发现的（驻留）通行密钥。
-- **先存后注册，不是原子的；但失败可以撤销。** 密钥在返回结果之前就已保存；如果之后网站那一步失败，保险库里留下的是一个网站不认识的通行密钥。AKB 会把这个凭据的 id 记进 profile 目录的 `pending-passkey.json`（只记 `cipher_id`、`credential_id` 和时间，不含私钥），注册失败后运行 `akb passkey discard` 或 MCP 的 `akb_passkey_discard` 就能只删掉这一个：它先比对登录当前的通行密钥是否仍是那个凭据，不一致就返回 `PASSKEY_CHANGED` 并且什么都不删。没有待撤销的记录时返回 `NO_PENDING_PASSKEY`。
-- 注册成功后这个文件会留着，直到下一次注册覆盖它或手动 `passkey discard`；它只有标识符，没有密钥材料，留着是为了让"网站那一步失败了"这种跨进程的失败也能事后撤销。
+- AKB 在网站确认前保存通行密钥。网站拒绝注册时，运行 `akb --profile home passkey discard <registration_id>`，或把创建响应中的 `registration_id` 传给 `akb_passkey_discard`。旧版本返回的公开 `credential_id` 也可作为该次注册的 ID。命令行可用 `passkey discard -- <credential_id>` 传入以连字符开头的旧 ID。
+- 同一 profile 可以同时保留多个条目的注册记录。`pending-passkey.json` 只包含条目 ID、凭据 ID 和时间。撤销按注册 ID 匹配，再核对保险库中的凭据。凭据已被替换时返回 `PASSKEY_CHANGED`，没有对应记录时返回 `NO_PENDING_PASSKEY`。
 - MCP 里对应 `akb_passkey_create`，属于写入类工具，只读模式下不提供。审计日志记录为 `register`。
 
 ## MCP 服务
@@ -257,12 +257,12 @@ printf '%s' api-token | ./akb --profile home item set "id:<条目ID>" --field pu
 在 MCP 客户端里这样配置（Windows 用 `akb.exe` 的完整路径；`--profile` 可选）：
 
 ```json
-{ "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["mcp"] } } }
+{ "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["--profile", "home", "mcp"] } } }
 ```
 
 | 工具                  | 作用                                                                           |
 | --------------------- | ------------------------------------------------------------------------------ |
-| `akb_status`          | 保险库是否已解锁。锁着时让用户自己在终端里 `akb auth unlock`，绝不索要主密码   |
+| `akb_status`          | 保险库是否已解锁。锁着时让用户自己在终端里执行 `akb --profile <profile> auth unlock`，绝不索要主密码   |
 | `akb_find`            | 按网址、文字、文件夹或用途找条目，支持递归目录查询                             |
 | `akb_show`            | 查看条目的文件夹、用途、字段和域名                                             |
 | `akb_folders`         | 列出个人文件夹的名称和 ID                                                      |
@@ -279,10 +279,12 @@ printf '%s' api-token | ./akb --profile home item set "id:<条目ID>" --field pu
 | `akb_delete`          | 移到回收站                                                                     |
 
 - 不提供读取密码、TOTP 或任何字段值的工具。需要验证码时，用 `akb_run` 的 `field: "totp"` 把它注入命令。
-- 写入工具不接受值：调用参数本身就在对话里，把密码放进去等于泄露。传入的 `password` 之类的多余字段会被忽略，不会存储。需要写入指定值时，用命令行的标准输入方式。
-- `akb_run` 的 `command` 分别传入程序和参数，以无标准输入的方式直接执行程序。`timeout_seconds` 覆盖排队、获取 profile 锁、在线同步、凭据解析和命令执行。默认 120 秒，最长 600 秒，超时返回 `timed_out: true` 和 `exit_code: 124`。对于已启动的命令，POSIX 会先向进程组发送 TERM，宽限 2 秒后发送 KILL，Windows 使用系统 `taskkill /T /F` 终止进程树。终止后最多再等待 2 秒排空输出。主动脱离进程组的后代不在 POSIX 终止保证内。每路输出最多保留 64 KiB，超出时标明截断。
+- 写入工具不接受值：调用参数本身就在对话里，把密码放进去等于泄露。工具遇到未知参数会在执行前返回 `INVALID_ARGUMENT`。需要写入指定值时，用命令行的标准输入方式。
+- `akb_run` 的 `command` 分别传入程序和参数，以无标准输入的方式直接执行程序。可用绝对路径 `cwd` 选择工作目录。`started` 表示子进程是否启动，`child_exit_code` 是子进程实际返回的数值，无退出码时为 `null`。子进程自行退出 124 时 `timed_out` 为 `false`。`timeout_seconds` 覆盖排队、获取 profile 锁、在线同步、凭据解析和命令执行。默认 120 秒，最长 600 秒，超时返回 `timed_out: true` 和 `exit_code: 124`。对于已启动的命令，POSIX 会先向进程组发送 TERM，宽限 2 秒后发送 KILL，Windows 使用系统 `taskkill /T /F` 终止进程树。终止后最多再等待 2 秒排空输出。主动脱离进程组的后代不在 POSIX 终止保证内。每路输出最多保留 64 KiB，超出时标明截断。
 - `--read-only` 只提供 `akb_status`、`akb_find`、`akb_show`、`akb_folders`、`akb_run`、`akb_passkey_assert`。
 - 保险库操作在 MCP 进程内串行，避免并发修改进程环境中的会话密钥。凭据解析结束后，子命令可并行执行。
+
+- `akb_find` 默认返回 50 条，可传 `limit`（1–100）。`structuredContent` 包含 `items` 和 `next_cursor`。文本客户端可从首段读取条目数组，有下一页时第二段提供游标。保持筛选条件并将游标作为 `cursor` 继续查询，`next_cursor: null` 表示结束。将条目的 `selector` 原样传给 `ref`，用 `injectable_fields` 选取注入字段，用 `operations` 确认签名能力。
 - 审计日志照常记录，`akb_run` 与命令行 `run` 的记录相同。
 - 协议部分直接实现了 `initialize`、`ping`、`tools/list`、`tools/call`，没有引入 MCP SDK，避免给保管密钥的工具带入一整套依赖。只用手写的 JSON-RPC 客户端验证过，还没有用真实的 MCP 客户端试过。
 - `run` 的打码只能挡住原样、JSON、URL、base64、hex 等常见形式。agent 能自己写命令，若故意把值倒序、拆开或加密后输出，打码识别不了。这是“防止意外泄露”，不是对抗恶意 agent 的沙箱。

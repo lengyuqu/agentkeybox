@@ -54,6 +54,33 @@ describe("discovery metadata", () => {
     expect(metadata(items[1]).uris).toEqual([]);
   });
 
+  it("hands imported items directly to run and separates passkey signing from injectable fields", async () => {
+    const imported = {
+      ...items[0],
+      type: 1,
+      reprompt: 0,
+      login: { ...items[0].login, fido2Credentials: [{ rpId: "example.test" }] },
+      fields: [
+        { name: "duplicate", value: "first" },
+        { name: "duplicate", value: "second" },
+        { name: "linked", type: 3 },
+        { name: "usable", value: "fixture" },
+      ],
+    };
+    const info = metadata(imported);
+    expect(info.injectable_fields).toEqual(["username", "password", "totp", "custom:usable"]);
+    expect(info.operations).toEqual(["akb_run", "akb_passkey_assert"]);
+    expect(info.ref).toBeUndefined();
+    for (const field of info.injectable_fields) {
+      await expect(
+        resolveSecrets([imported], [{ name: "TEST", ref: info.selector, field }], generator),
+      ).resolves.toHaveProperty("TEST");
+    }
+    expect(metadata({ ...imported, isDeleted: true }).operations).toEqual([]);
+    expect(metadata({ ...imported, viewPassword: false }).injectable_fields).toEqual([]);
+    expect(metadata({ ...imported, reprompt: 1 }).operations).not.toContain("akb_passkey_assert");
+  });
+
   it("treats a blank seed as no totp", () => {
     expect(metadata({ id: "x", login: { password: "p", totp: "  " } }).credential_fields).toEqual([
       "password",

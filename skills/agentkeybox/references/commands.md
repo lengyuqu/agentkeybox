@@ -99,7 +99,7 @@
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `passkey assert <ref>` | `--origin <url>` `--challenge <base64url>`                                                                                       |
 | `passkey create <ref>` | `--origin` `--challenge` `--user-id <base64url>` `--user-name <name>`，可选 `--display-name` `--rp-id <host>` `--rp-name <name>` |
-| `passkey discard`      | —（注册失败后撤销刚创建的那一个 passkey）                                                                                        |
+| `passkey discard <registration_id>`      | —（注册失败后撤销刚创建的那一个 passkey）                                                                                        |
 
 - `--origin` 必须 https（本地开发允许 `http://localhost`），丢弃路径与参数。
 - `assert` 输出 `credential_id` / `client_data_json` / `authenticator_data` / `signature` / `user_handle`（base64url）、`rp_id`。只用第一个 passkey。
@@ -122,15 +122,17 @@
 
 `akb mcp [--read-only]` — stdio 服务。工具包括 `akb_status`、`akb_find`、`akb_show`、`akb_folders`、`akb_run`、`akb_passkey_assert`、`akb_passkey_create`、`akb_passkey_discard`、`akb_create`、`akb_folder_create`、`akb_move`、`akb_set_purpose`、`akb_rotate`、`akb_restore` 和 `akb_delete`。
 
-- 无工具返回字段值；写入工具忽略传入的 `password` 等字段。
-- `akb_run` 是非 shell、无 stdin、`command` 与参数分开给；默认 120s 超时，最长 600s，超时退出码 124；每路输出最多 64 KiB。
+- 工具遇到未知参数会在执行前返回 `INVALID_ARGUMENT`。
+- `akb_run` 是非 shell、无 stdin、`command` 与参数分开给；默认 120s 超时，最长 600s，超时退出码 124；每路输出最多 64 KiB。可传绝对路径 `cwd`。重试前检查 `started`、`timed_out` 和 `child_exit_code`。
 - `akb_find` 和 `akb_create` 可传 `folder`。在 `akb_find` 中，`folder: null` 只查找未分配文件夹的条目。`akb_folder_create` 接收 `name`，`akb_move` 接收 `refs` 数组及 `folder`。移动时用 `folder: null` 解除归属。
 - `akb_find` 可组合文件夹名、`recursive: true` 和 `purpose`。`akb_set_purpose` 接收条目 `ref` 和 `purpose`，用 `purpose: null` 清除用途标签。
+
+- `akb_find` 默认返回 50 条，可传 `limit`（1–100）。`structuredContent` 包含 `items` 和 `next_cursor`。文本客户端可从首段读取条目数组，有下一页时第二段提供游标。保持筛选条件并将游标作为 `cursor` 继续查询，`next_cursor: null` 表示结束。将条目的 `selector` 原样传给 `ref`，用 `injectable_fields` 选取注入字段，用 `operations` 确认签名能力。
 - `--read-only` 只提供 `akb_status` / `akb_find` / `akb_show` / `akb_folders` / `akb_run` / `akb_passkey_assert`。
 - 协议手写实现 `initialize` / `ping` / `tools/list` / `tools/call`，未引入 MCP SDK。前台模式会话密钥暂存进程环境，并发会互相取走 —— 逐个调用。
 
 MCP 客户端配置：
 
 ```json
-{ "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["mcp"] } } }
+{ "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["--profile", "home", "mcp"] } } }
 ```

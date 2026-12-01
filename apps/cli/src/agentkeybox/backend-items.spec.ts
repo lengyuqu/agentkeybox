@@ -67,6 +67,33 @@ it("decrypts only the requested ID after an online sync", async () => {
   expect(decrypt.mock.calls.map(([record]) => record.id)).toEqual(["one"]);
 });
 
+it("pages matching IDs in stable order after filtering and tolerates a removed cursor item", async () => {
+  const { backend, state } = fixture({
+    z: item("z"),
+    b: item("b"),
+    a: item("a"),
+    x: item("x", "other"),
+  });
+  const args = { limit: "2", search: "test/item" };
+  await expect(backend.dispatch({ operation: "list", args })).resolves.toMatchObject({
+    items: [{ selector: "id:a" }, { selector: "id:b" }],
+    next_cursor: "b",
+  });
+  state.next({ z: item("z"), a: item("a"), x: item("x", "other") });
+  await expect(
+    backend.dispatch({ operation: "list", args: { ...args, cursor: "b" } }),
+  ).resolves.toMatchObject({
+    items: [{ selector: "id:z" }],
+    next_cursor: null,
+  });
+  await expect(
+    backend.dispatch({ operation: "list", args: { ...args, cursor: "z" } }),
+  ).resolves.toEqual({
+    items: [],
+    next_cursor: null,
+  });
+});
+
 it("decrypts a shared ID only once for a run with several fields", async () => {
   const { backend, decrypt } = fixture({ one: item("one"), other: item("other") });
   const specs = JSON.stringify([

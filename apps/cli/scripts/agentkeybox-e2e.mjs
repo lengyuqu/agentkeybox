@@ -250,8 +250,8 @@ async function akb(args, input, expected = 0) {
 }
 
 /** Talk to `akb mcp` the way an agent harness does: JSON-RPC lines in, JSON-RPC lines out. */
-async function mcp(messages, extraArgs = []) {
-  const child = spawn(binary || process.execPath, [...(binary ? [] : [cli]), "mcp", ...extraArgs], {
+async function mcp(messages, commandArgs = ["mcp"]) {
+  const child = spawn(binary || process.execPath, [...(binary ? [] : [cli]), ...commandArgs], {
     env,
     cwd: binary ? home : undefined,
     windowsHide: true,
@@ -1042,6 +1042,12 @@ try {
       command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
       timeout_seconds: 2,
     }),
+    toolCall(9, "akb_run", {
+      cwd: realpathSync(home),
+      env: [{ name: "TOKEN", ref: "ref:test/account" }],
+      command: [process.execPath, "-e", "console.log(process.cwd()); process.exit(124)"],
+    }),
+    toolCall(10, "akb_find", { query: "typo" }),
     toolCall(8, "akb_run", {
       env: [{ name: "TOKEN", ref: "ref:test/account" }],
       command: [
@@ -1073,12 +1079,37 @@ try {
     ],
   );
   const found = toolBody(listed.replies.get(2));
+  assert.deepEqual(listed.replies.get(2).result.structuredContent, {
+    items: found,
+    next_cursor: null,
+  });
   assert.equal(found.length, 1);
   assert.deepEqual(found[0].uris, ["https://example.test"]);
   assert.equal(toolBody(listed.replies.get(3)).ref, "test/account");
   const mcpRun = toolBody(listed.replies.get(4));
   assert.equal(mcpRun.stdout, "true|[REDACTED:TOKEN]\n", "The command saw the exact value");
+  assert.equal(found[0].selector, "id:" + found[0].id);
+  const selected = await mcp([
+    initialize,
+    toolCall(1, "akb_show", { ref: found[0].selector }),
+    toolCall(2, "akb_run", {
+      env: [{ name: "FIELD", ref: found[0].selector, field: "username" }],
+      command: [process.execPath, "-e", "process.exit(process.env.FIELD ? 0 : 1)"],
+    }),
+  ]);
+  assert.equal(toolBody(selected.replies.get(1)).selector, found[0].selector);
+  assert.equal(toolBody(selected.replies.get(2)).exit_code, 0);
   assert.equal(mcpRun.exit_code, 0);
+  assert.equal(mcpRun.started, true);
+  assert.equal(mcpRun.timed_out, false);
+  assert.equal(mcpRun.child_exit_code, 0);
+  const child124 = toolBody(listed.replies.get(9));
+  assert.equal(child124.stdout.trim(), realpathSync(home));
+  assert.equal(child124.exit_code, 124);
+  assert.equal(child124.child_exit_code, 124);
+  assert.equal(child124.timed_out, false);
+  assert.equal(child124.started, true);
+  assert.equal(toolBody(listed.replies.get(10)).code, "INVALID_ARGUMENT");
   assert.equal(toolBody(listed.replies.get(5)).stdout, "true\n", "A totp value can be injected");
   assert.equal(listed.replies.get(6).result.isError, true);
   assert.equal(toolBody(listed.replies.get(6)).code, "NOT_FOUND");
@@ -1100,7 +1131,6 @@ try {
       ref: "test/mcp",
       urls: ["mcp.test"],
       length: 40,
-      password: "must-be-ignored-by-the-tool",
     }),
   ]);
   assert.equal(toolBody(written.replies.get(1)).created, true);
@@ -1108,7 +1138,6 @@ try {
     await akb(["credential", "get", "ref:test/mcp", "--field", "password", "--raw"])
   ).stdout;
   assert.equal(mcpGenerated.length, 40);
-  assert.notEqual(mcpGenerated, "must-be-ignored-by-the-tool");
   const rotatedByMcp = await mcp([initialize, toolCall(1, "akb_rotate", { ref: "ref:test/mcp" })]);
   assert.equal(toolBody(rotatedByMcp.replies.get(1)).ref, "test/mcp");
   const mcpRotated = (
@@ -1128,7 +1157,7 @@ try {
       { jsonrpc: "2.0", id: 1, method: "tools/list" },
       toolCall(2, "akb_delete", { ref: "ref:test/account" }),
     ],
-    ["--read-only"],
+    ["mcp", "--read-only"],
   );
   assert.deepEqual(
     readOnly.replies.get(1).result.tools.map((tool) => tool.name),
@@ -1301,6 +1330,7 @@ try {
   ]).finally(() => (interceptVaultRequest = undefined));
   assert.equal(toolBody(slowSync.replies.get(1)).exit_code, 124);
   assert.equal(toolBody(slowSync.replies.get(1)).timed_out, true);
+  assert.equal(toolBody(slowSync.replies.get(1)).started, false);
   assert.equal(toolBody(slowSync.replies.get(1)).stdout, "");
   assert.ok(blockedSyncClosed, "The run reached the HTTPS sync");
   assert.equal(await blockedSyncClosed, true, "The client cancels the stalled HTTPS sync");
@@ -1417,7 +1447,7 @@ try {
   assert.ok(!viaMcp.stdout.includes(privateKeyText));
   pass("a passkey signs a challenge for its own site only, and its key never leaves the vault");
 
-  await akb([
+  const firstRegistration = await akb([
     "passkey",
     "create",
     "ref:test/account",
@@ -1431,11 +1461,6 @@ try {
     "fixture-user",
     "--json",
   ]);
-  const discarded = await akb(["passkey", "discard", "--json"]);
-  assert.deepEqual(discarded.json.data, { discarded: true, id: item.id });
-  const afterDiscard = await akb(["account", "show", ref, "--json"]);
-  assert.ok(!afterDiscard.json.data.credential_fields.includes("passkey"));
-  pass("discard removes the just-registered passkey from the vault");
 
   // Registering: the new key is made and stored by the vault, and what comes back is enough for a
   // site to accept it. The proof is that the passkey then signs in and verifies with that key.
@@ -1468,6 +1493,21 @@ try {
     "Example Site",
     "--json",
   ]);
+  assert.equal(
+    firstRegistration.json.data.registration_id,
+    "reg:" + firstRegistration.json.data.credential_id,
+  );
+  const discarded = await akb([
+    "passkey",
+    "discard",
+    firstRegistration.json.data.registration_id,
+    "--json",
+  ]);
+  assert.deepEqual(discarded.json.data, { discarded: true, id: item.id });
+  const afterDiscard = await akb(["account", "show", ref, "--json"]);
+  assert.ok(!afterDiscard.json.data.credential_fields.includes("passkey"));
+  pass("discard with the first registration ID leaves the later passkey usable");
+
   const made = registered.json.data;
   assert.equal(made.rp_id, passkeyRp);
   assert.equal(made.public_key_algorithm, -7);
@@ -1815,18 +1855,27 @@ try {
     headers: { Authorization: `Bearer ${token}` },
   });
   pass("duplicate references are rejected");
-  assert.equal(
-    (await akb(["--profile", "other", "status", "--json"])).json.data.status,
-    "unauthenticated",
-  );
-  pass("profile isolation");
+  const otherStatus = await akb(["--profile", "other", "status", "--json"]);
+  assert.equal(otherStatus.json.data.status, "unauthenticated");
+  assert.equal(otherStatus.json.data.profile, "other");
+  const otherFind = await akb(["--profile", "other", "account", "list", "--json"], undefined, 3);
+  assert.match(otherFind.json.error.message, /akb --profile other auth login/);
+  for (const filename of ["README.md", "README.zh-CN.md"]) {
+    const readme = readFileSync(new URL("../../../" + filename, import.meta.url), "utf8");
+    const quickstartProfile = readme.match(/akb --profile (\S+) config server /)[1];
+    const example = readme.match(/```json\s*([\s\S]*?"mcpServers"[\s\S]*?)```/)[1];
+    const commandArgs = JSON.parse(example).mcpServers.agentkeybox.args;
+    const connected = await mcp([initialize, toolCall(1, "akb_status", {})], commandArgs);
+    assert.equal(toolBody(connected.replies.get(1)).profile, quickstartProfile, filename);
+  }
+  pass("profile isolation, recovery commands and both README MCP configurations");
 
   const snapshot = readFileSync(path.join(home, "profiles/default/bw/data.json"), "utf8");
   for (const value of [password, secret, updated]) {
     assert.ok(!snapshot.includes(value));
   }
   // Session files contain timing, policy and store metadata. The pending passkey file
-  // holds identifiers for the last registration.
+  // holds identifiers for registrations that can still be discarded.
   const expected = [
     "audit.log",
     "bw",

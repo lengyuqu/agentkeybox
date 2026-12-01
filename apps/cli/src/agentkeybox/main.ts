@@ -169,13 +169,14 @@ program
   .argument("<command...>", "Command to run, after --")
   .action(async (command: string[], options: { env: string[] }) => {
     // Values are never printed by AKB. The command's own output is filtered before it is shown.
-    process.exitCode = await runCommand(
+    const outcome = await runCommand(
       performer(program.opts().profile),
       fileAudit(profileDirectory(program.opts().profile)),
       (message) => process.stderr.write(`${message}\n`),
       command,
       parseSecretSpecs(options.env),
     );
+    process.exitCode = outcome.exit_code;
   });
 const passkeys = program
   .command("passkey")
@@ -227,11 +228,11 @@ passkeys
     send("assert", { ref, origin: options.origin, challenge: options.challenge }),
   );
 passkeys
-  .command("discard")
+  .command("discard <registration_id>")
   .description(
     "Remove the passkey a failed registration left behind. Use it when the site rejected the registration; it only removes the passkey AKB just created.",
   )
-  .action(() => send("discard"));
+  .action((registration_id: string) => send("discard", { registration_id }));
 program
   .command("mcp")
   .description(
@@ -247,9 +248,10 @@ program
       readOnly: options.readOnly === true,
       version: "0.4.0",
       // Standard output belongs to the protocol, so a command run over MCP gets no stdin.
-      run: (command, specs, sinks, timeoutMs) =>
+      run: (command, specs, sinks, timeoutMs, cwd) =>
         runCommand(perform, audit, () => {}, command, specs, sinks, {
           stdin: "ignore",
+          cwd,
           timeoutMs,
         }),
     });

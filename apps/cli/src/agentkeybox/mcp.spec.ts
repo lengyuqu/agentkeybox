@@ -10,11 +10,15 @@ function deps(overrides: Partial<McpDeps> = {}): McpDeps & {
   run: jest.Mock;
 } {
   return {
-    perform: jest.fn().mockResolvedValue({ ok: true }),
+    perform: jest
+      .fn()
+      .mockImplementation(async (op) =>
+        op === "list" ? { items: [], next_cursor: null } : { ok: true },
+      ),
     run: jest.fn().mockImplementation(async (_command, _specs, sinks) => {
       sinks.out.write(Buffer.from("hello [REDACTED:TOKEN]\n"));
       sinks.err.write(Buffer.from("warn\n"));
-      return 0;
+      return { exit_code: 0, child_exit_code: 0, started: true, timed_out: false };
     }),
     readOnly: false,
     version: "test",
@@ -119,9 +123,29 @@ describe("MCP tools", () => {
   it("finds and shows logins through discovery operations", async () => {
     const d = deps();
     await result(d, "akb_find", { url: "github.com", search: "ci" });
-    expect(d.perform).toHaveBeenLastCalledWith("list", { url: "github.com", search: "ci" });
+    expect(d.perform).toHaveBeenLastCalledWith("list", {
+      limit: "50",
+      url: "github.com",
+      search: "ci",
+    });
     await result(d, "akb_show", { ref: "ref:github/ci" });
     expect(d.perform).toHaveBeenLastCalledWith("show", { ref: "ref:github/ci" });
+  });
+
+  it("returns a cursor in both structured and text-only clients", async () => {
+    const page = { items: [{ id: "b", selector: "id:b" }], next_cursor: "b" };
+    const d = deps({ perform: jest.fn().mockResolvedValue(page) });
+    const response = await handleMessage(call("akb_find", { cursor: "a", limit: 1 }), d);
+    expect(d.perform).toHaveBeenCalledWith("list", { cursor: "a", limit: "1" });
+    expect(response).toMatchObject({
+      result: {
+        structuredContent: page,
+        content: [
+          { type: "text", text: JSON.stringify(page.items) },
+          { type: "text", text: JSON.stringify({ next_cursor: "b" }) },
+        ],
+      },
+    });
   });
 
   it("offers folders and filters imported items by their folder", async () => {
@@ -129,11 +153,16 @@ describe("MCP tools", () => {
     await result(d, "akb_folders", {});
     expect(d.perform).toHaveBeenLastCalledWith("folders");
     await result(d, "akb_find", { folder: null });
-    expect(d.perform).toHaveBeenLastCalledWith("list", { unfiled: "1" });
+    expect(d.perform).toHaveBeenLastCalledWith("list", { limit: "50", unfiled: "1" });
     await result(d, "akb_find", { folder: "SSH", search: "deploy" });
-    expect(d.perform).toHaveBeenLastCalledWith("list", { folder: "SSH", search: "deploy" });
+    expect(d.perform).toHaveBeenLastCalledWith("list", {
+      limit: "50",
+      folder: "SSH",
+      search: "deploy",
+    });
     await result(d, "akb_find", { folder: "SSH", recursive: true, purpose: "ssh-key" });
     expect(d.perform).toHaveBeenLastCalledWith("list", {
+      limit: "50",
       folder: "SSH",
       recursive: "1",
       purpose: "ssh-key",
@@ -196,6 +225,8 @@ describe("MCP tools", () => {
       user_name: "alice",
       rp_name: "Example",
     });
+    await result(d, "akb_passkey_discard", { registration_id: "receipt-a" });
+    expect(d.perform).toHaveBeenLastCalledWith("discard", { registration_id: "receipt-a" });
     expect((await result(d, "akb_passkey_create", { ref: "ref:x" })).isError).toBe(true);
     const refused = await handleMessage(
       call("akb_passkey_create", { ref: "ref:x" }),
@@ -220,15 +251,17 @@ describe("MCP tools", () => {
       field: "password",
       generate: "1",
     });
-    // A password offered in the call is not an input: it is ignored, never stored.
-    await result(d, "akb_create", { name: "GH", ref: "gh2", password: SECRET });
+    const rejected = await result(d, "akb_create", { name: "GH", ref: "gh2", password: SECRET });
+    expect(rejected.body.code).toBe("INVALID_ARGUMENT");
+    expect(JSON.stringify(rejected)).not.toContain(SECRET);
+    expect(d.perform).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(d.perform.mock.calls)).not.toContain(SECRET);
     await result(d, "akb_delete", { ref: "ref:gh" });
     expect(d.perform).toHaveBeenLastCalledWith("delete", { ref: "ref:gh" });
     await result(d, "akb_restore", { ref: "ref:gh" });
     expect(d.perform).toHaveBeenLastCalledWith("restore", { ref: "ref:gh" });
     await result(d, "akb_find", { trashed: true, search: "gh" });
-    expect(d.perform).toHaveBeenLastCalledWith("list", { search: "gh", trashed: "1" });
+    expect(d.perform).toHaveBeenLastCalledWith("list", { limit: "50", search: "gh", trashed: "1" });
     expect((await result(d, "akb_find", { trashed: "yes" })).isError).toBe(true);
   });
 
@@ -280,6 +313,15 @@ describe("MCP tools", () => {
     for (const [name, args] of [
       ["akb_show", {}],
       ["akb_show", { ref: 5 }],
+      ["akb_find", { query: "ci", limit: 1 }],
+      ["akb_find", { limit: 0 }],
+      ["akb_find", { limit: 101 }],
+      ["akb_find", { limit: 1.5 }],
+      ["akb_find", { cursor: "" }],
+      ["akb_passkey_discard", {}],
+      ["akb_status", { extra: true }],
+      ["akb_run", { env: [{ name: "A", ref: "ref:x", feild: "username" }], command: ["x"] }],
+      ["akb_run", { env: [{ name: "A", ref: "ref:x" }], command: ["x"], cwd: "relative" }],
       ["akb_find", { url: "" }],
       ["akb_find", { folder: 5 }],
       ["akb_find", { recursive: true }],
@@ -319,6 +361,8 @@ describe("akb_run", () => {
     });
     expect(outcome.body).toEqual({
       exit_code: 0,
+      started: true,
+      child_exit_code: 0,
       timed_out: false,
       stdout: "hello [REDACTED:TOKEN]\n",
       stderr: "warn\n",
@@ -331,6 +375,7 @@ describe("akb_run", () => {
       ],
       expect.anything(),
       30_000,
+      undefined,
     );
   });
 
@@ -338,7 +383,7 @@ describe("akb_run", () => {
     const d = deps({
       run: jest.fn().mockImplementation(async (_c, _s, sinks) => {
         sinks.out.write(Buffer.from("x".repeat(100_000)));
-        return 124;
+        return { exit_code: 124, child_exit_code: null, started: true, timed_out: true };
       }),
     });
     const outcome = await result(d, "akb_run", {
@@ -370,7 +415,7 @@ describe("akb_run", () => {
         // If capture retained views, these mutations corrupt the captured prefix.
         first.fill("x");
         partial.fill("y");
-        return 0;
+        return { exit_code: 0, child_exit_code: 0, started: true, timed_out: false };
       }),
     });
     const outcome = await result(d, "akb_run", {

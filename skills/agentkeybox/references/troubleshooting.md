@@ -17,6 +17,7 @@
 | `PROFILE_BUSY`                                                            | 同 profile 并发冲突。串行化操作                                                              |
 | `INVALID_PROFILE`                                                         | profile 名非法（只允许字母、数字、`-`、`_`，且不能是 Windows 保留名）                        |
 | `NO_PENDING_PASSKEY`                                                      | 没有待撤销的通行密钥注册；先 `passkey create`                                                |
+| `PENDING_PASSKEY_UNREADABLE` | 当前 profile 的待撤销记录损坏或不可读。检查 `pending-passkey.json` 的权限，从备份恢复完整记录后再操作。 |
 | `PASSKEY_CHANGED`                                                         | 登录上的通行密钥已被别处替换，`passkey discard` 不会删它                                     |
 
 ### 配置 / 登录 / 同步

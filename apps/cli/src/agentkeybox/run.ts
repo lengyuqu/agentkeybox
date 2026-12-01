@@ -17,8 +17,16 @@ const INTERNAL_ENVIRONMENT = ["BW_SESSION", "BW_NOINTERACTION", "BW_QUIET"];
 export interface RunOptions {
   /** The default passes the caller's standard input through. A service must not. */
   stdin?: "inherit" | "ignore";
+  cwd?: string;
   /** Stop the command after this long. It then reports exit code 124. */
   timeoutMs?: number;
+}
+
+export interface RunOutcome {
+  exit_code: number;
+  child_exit_code: number | null;
+  started: boolean;
+  timed_out: boolean;
 }
 
 /** What the timeout reports, as GNU timeout does. */
@@ -38,7 +46,7 @@ export function runWithSecrets(
   secrets: Record<string, string>,
   sinks: RunSinks = { out: process.stdout, err: process.stderr },
   options: RunOptions = {},
-): Promise<number> {
+): Promise<RunOutcome> {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const name of INTERNAL_ENVIRONMENT) {
     delete env[name];
@@ -52,6 +60,7 @@ export function runWithSecrets(
     const child = spawn(command[0], command.slice(1), {
       env,
       shell: false,
+      cwd: options.cwd,
       windowsHide: true,
       detached: ownGroup,
       // stdin stays attached for commands that read it; output goes through the filter.
@@ -132,11 +141,14 @@ export function runWithSecrets(
       for (const { redactor, sink } of redactors) {
         sink.write(redactor.end());
       }
-      resolve(
-        timedOut
+      resolve({
+        exit_code: timedOut
           ? TIMEOUT_EXIT_CODE
           : (exitCode ?? 128 + (exitSignal ? (constants.signals[exitSignal] ?? 1) : 1)),
-      );
+        child_exit_code: exitCode,
+        timed_out: timedOut,
+        started: true,
+      });
     };
     const afterKill = () => {
       if (settled) {
@@ -198,7 +210,9 @@ export function runWithSecrets(
         new AkbError(
           "RUN_FAILED",
           error.code === "ENOENT"
-            ? "Command not found."
+            ? options.cwd
+              ? "Command or working directory not found."
+              : "Command not found."
             : error.code === "EINVAL"
               ? "Command cannot be started directly; on Windows run scripts through their interpreter."
               : "Could not start the command.",

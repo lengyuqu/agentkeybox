@@ -103,7 +103,7 @@ akb --profile home run \
 Register one MCP server and every agent framework can use your vault — with hard limits on what it can see:
 
 ```json
-{ "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["mcp"] } } }
+{ "mcpServers": { "agentkeybox": { "command": "/path/to/akb", "args": ["--profile", "home", "mcp"] } } }
 ```
 
 | Tool                                                                | What it does                                                                                                      |
@@ -119,6 +119,8 @@ There is deliberately **no tool that returns a password, TOTP code, private key,
 Use `akb_folders` to list folders and `akb_find` with `folder: null` to find unfiled imports. `akb_move` files existing items by ID. The CLI provides the same workflow through `folder list`, `account list --unfiled`, and `item move`.
 
 Use `recursive: true` with a folder to search its subfolders. `akb_set_purpose` labels an existing item. For example, `akb_find` can filter a folder tree to `purpose: "api-token"`, then show the field to use for the token.
+
+Use the returned `selector` directly as `ref`. Choose an `akb_run` field from `injectable_fields` or use the passkey tool listed in `operations`. `akb_find` returns 50 items per page by default (maximum 100). Pass `next_cursor` back as `cursor` with the same filters. For repository commands, supply an absolute `cwd`. Check `started`, `timed_out` and `child_exit_code` before retrying a command with side effects. To undo a rejected passkey registration, pass its `registration_id` to `akb_passkey_discard`.
 
 ## Security model & limitations
 

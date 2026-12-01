@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import { Writable } from "node:stream";
 
 import {
@@ -7,7 +8,7 @@ import {
   parseSecretSpecsPayload,
   SecretSpec,
 } from "./protocol";
-import { TIMEOUT_EXIT_CODE } from "./run";
+import type { RunOutcome } from "./run";
 
 /**
  * A small MCP server over standard input and output, written against the protocol directly:
@@ -27,10 +28,12 @@ const MAX_TIMEOUT_SECONDS = 600;
 
 type Json = Record<string, unknown>;
 
-export interface RunResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
+const DEFAULT_FIND_LIMIT = 50;
+const MAX_FIND_LIMIT = 100;
+
+interface FindPage {
+  items: unknown[];
+  next_cursor: string | null;
 }
 
 export interface McpDeps {
@@ -41,7 +44,8 @@ export interface McpDeps {
     specs: SecretSpec[],
     sinks: { out: Writable; err: Writable },
     timeoutMs: number,
-  ) => Promise<number>;
+    cwd?: string,
+  ) => Promise<RunOutcome>;
   readOnly: boolean;
   version: string;
 }
@@ -83,6 +87,33 @@ function text(input: Json, key: string, required = false): string | undefined {
     throw invalid(`Provide ${key} as a non-empty string.`);
   }
   return value;
+}
+
+/** Enforce the same allowed keys advertised by tools/list, including env entries.
+ * Error messages may name schema keys, never untrusted input or its values.
+ */
+function validateKeys(input: unknown, schema: Json): void {
+  if (schema.type === "array" && Array.isArray(input) && schema.items) {
+    for (const item of input) {
+      validateKeys(item, schema.items as Json);
+    }
+  } else if (schema.type === "object") {
+    const properties = schema.properties as Json;
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw invalid("Provide an object.");
+    }
+    if (Object.keys(input).some((key) => !Object.prototype.hasOwnProperty.call(properties, key))) {
+      const keys = Object.keys(properties);
+      throw invalid(
+        keys.length
+          ? "Unknown argument. Allowed keys: " + keys.join(", ") + "."
+          : "This tool takes no arguments.",
+      );
+    }
+    for (const [key, value] of Object.entries(input)) {
+      validateKeys(value, properties[key] as Json);
+    }
+  }
 }
 
 function folderArguments(input: Json): Record<string, string> {
@@ -136,19 +167,26 @@ const TOOLS: Tool[] = [
   {
     name: "akb_status",
     description:
-      "Whether the vault is unlocked. If it is locked, ask the user to run `akb auth unlock` in their own terminal; never ask for the master password.",
+      "Report the selected profile and its vault state. For a locked vault, have the user run akb --profile <profile> auth unlock in their own terminal. A locked screen requires unlocking the desktop. Never request the master password.",
     inputSchema: { type: "object", properties: {} },
     call: (_input, deps) => deps.perform("status"),
   },
   {
     name: "akb_find",
     description:
-      "Find items by site, text, purpose or folder. Results include the item ID, folder, explicit purpose and available credential fields. Use recursive: true with a named folder to include its subfolders, or folder: null to find unfiled items.",
+      "Find items by site, text, purpose or folder. Results include the item ID, folder, explicit purpose and available credential fields. Use recursive: true with a named folder to include its subfolders, or folder: null to find unfiled items. Use selector for the next tool, injectable_fields for akb_run, and operations for passkey signing. Continue with next_cursor and the same filters.",
     inputSchema: {
       type: "object",
       properties: {
         url: { type: "string", description: "A domain or address, for example github.com." },
         search: { type: "string", description: "Matches name, reference or username." },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: MAX_FIND_LIMIT,
+          default: DEFAULT_FIND_LIMIT,
+        },
+        cursor: { type: "string", description: "Pass the next_cursor from the previous page." },
         folder: FOLDER,
         recursive: { type: "boolean", description: "Include subfolders of the specified folder." },
         purpose: PURPOSE,
@@ -172,7 +210,14 @@ const TOOLS: Tool[] = [
       if (input.recursive === true && folder.folder === undefined) {
         throw invalid("Recursive queries require a specific folder.");
       }
+      const limit = Number(whole(input, "limit") ?? DEFAULT_FIND_LIMIT);
+      if (limit < 1 || limit > MAX_FIND_LIMIT) {
+        throw invalid("Provide a limit between 1 and 100.");
+      }
+      const cursor = text(input, "cursor");
       return deps.perform("list", {
+        limit: String(limit),
+        ...(cursor === undefined ? {} : { cursor }),
         ...(url === undefined ? {} : { url }),
         ...(search === undefined ? {} : { search }),
         ...folder,
@@ -198,7 +243,7 @@ const TOOLS: Tool[] = [
   {
     name: "akb_run",
     description:
-      "Run a command with credentials in its environment. This is the only way to use a credential: you name the logins, AgentKeybox puts their values into environment variables for that command, and anything the command prints that contains a value is replaced with [REDACTED:NAME]. The command runs without a shell and without standard input. Pass the program and its arguments as separate items in `command`, and refer to values as environment variables.",
+      "Run a command with credentials in its environment. This is the only way to use a credential: you name the logins, AgentKeybox puts their values into environment variables for that command, and anything the command prints that contains a value is replaced with [REDACTED:NAME]. The command runs without a shell and without standard input. Pass the program and its arguments as separate items in `command`, and refer to values as environment variables. Check started and timed_out before retrying. child_exit_code is the observed child exit code or null.",
     inputSchema: {
       type: "object",
       properties: {
@@ -218,8 +263,14 @@ const TOOLS: Tool[] = [
                   "password (default), username, notes, totp, private_key or public_key (SSH key items), or custom:<name>. totp injects the current code.",
               },
             },
+            additionalProperties: false,
             required: ["name", "ref"],
           },
+        },
+        cwd: {
+          type: "string",
+          description:
+            "Absolute working directory for this command. Defaults to the MCP server directory.",
         },
         command: {
           type: "array",
@@ -248,9 +299,9 @@ const TOOLS: Tool[] = [
       const specs = parseSecretSpecsPayload(
         JSON.stringify(
           env.map((entry: Json) => ({
-            name: entry?.name,
-            ref: entry?.ref,
-            field: entry?.field ?? "password",
+            name: entry.name,
+            ref: entry.ref,
+            field: entry.field === undefined ? "password" : entry.field,
           })),
         ),
       );
@@ -258,19 +309,23 @@ const TOOLS: Tool[] = [
       if (seconds < 1 || seconds > MAX_TIMEOUT_SECONDS) {
         throw invalid(`timeout_seconds must be from 1 to ${MAX_TIMEOUT_SECONDS}.`);
       }
+      const cwd = text(input, "cwd");
+      if (cwd !== undefined && (!isAbsolute(cwd) || cwd.includes("\0"))) {
+        throw invalid("Provide cwd as an absolute directory path.");
+      }
       const out = capture();
       const err = capture();
-      const exitCode = await deps.run(
+      const outcome = await deps.run(
         command as string[],
         specs,
         { out: out.sink, err: err.sink },
         seconds * 1000,
+        cwd,
       );
       const stdout = out.result();
       const stderr = err.result();
       return {
-        exit_code: exitCode,
-        timed_out: exitCode === TIMEOUT_EXIT_CODE,
+        ...outcome,
         stdout: stdout.text,
         stderr: stderr.text,
         ...(stdout.dropped + stderr.dropped > 0
@@ -305,7 +360,7 @@ const TOOLS: Tool[] = [
   {
     name: "akb_passkey_create",
     description:
-      "Create a passkey for a site and store it in an existing login that has none (make one with akb_create first). Give the origin, the site's challenge and user id as it sent them, and the user name; you get back the public answer (credential id, client data, attestation object, public key) to hand to the site. The private key never leaves the vault. It does not claim user verification. A login that already has a passkey is never overwritten.",
+      "Create a passkey for a site and store it in an existing login that has none (make one with akb_create first). Give the origin, the site's challenge and user id as it sent them, and the user name; keep the returned registration_id for a possible discard. You get back the public answer (credential id, client data, attestation object, public key) to hand to the site. The private key never leaves the vault. It does not claim user verification. A login that already has a passkey is never overwritten.",
     write: true,
     inputSchema: {
       type: "object",
@@ -349,8 +404,18 @@ const TOOLS: Tool[] = [
     description:
       "Undo a passkey registration that the site rejected. Creating a passkey stores it before the site confirms, so a failed registration leaves one behind that the site does not know about. Call this after a failed registration to remove exactly the passkey that was just created; it never touches a passkey the login already had.",
     write: true,
-    inputSchema: { type: "object", properties: {} },
-    call: (_input, deps) => deps.perform("discard"),
+    inputSchema: {
+      type: "object",
+      properties: {
+        registration_id: {
+          type: "string",
+          description: "registration_id returned by akb_passkey_create.",
+        },
+      },
+      required: ["registration_id"],
+    },
+    call: (input, deps) =>
+      deps.perform("discard", { registration_id: text(input, "registration_id", true) as string }),
   },
   {
     name: "akb_create",
@@ -580,7 +645,11 @@ export async function handleMessage(message: unknown, deps: McpDeps): Promise<Js
     case "tools/list":
       return reply(id, {
         tools: TOOLS.filter((tool) => !(deps.readOnly && tool.write)).map(
-          ({ name, description, inputSchema }) => ({ name, description, inputSchema }),
+          ({ name, description, inputSchema }) => ({
+            name,
+            description,
+            inputSchema: { ...inputSchema, additionalProperties: false },
+          }),
         ),
       });
     case "tools/call": {
@@ -588,12 +657,22 @@ export async function handleMessage(message: unknown, deps: McpDeps): Promise<Js
       if (!tool || (deps.readOnly && tool.write)) {
         return fault(id, -32602, "Unknown tool.");
       }
-      const input = params.arguments ?? {};
+      const input = params.arguments === undefined ? {} : params.arguments;
       if (!input || typeof input !== "object" || Array.isArray(input)) {
         return reply(id, toolFailure(invalid("Arguments must be an object.")));
       }
       try {
+        validateKeys(input, tool.inputSchema);
         const data = await tool.call(input as Json, deps);
+        if (tool.name === "akb_find") {
+          const page = data as FindPage;
+          // Keep the original first text block (an array) for existing MCP clients.
+          const content = [{ type: "text", text: JSON.stringify(page.items) }];
+          if (page.next_cursor !== null) {
+            content.push({ type: "text", text: JSON.stringify({ next_cursor: page.next_cursor }) });
+          }
+          return reply(id, { structuredContent: page, content });
+        }
         return reply(id, { content: [{ type: "text", text: JSON.stringify(data) }] });
       } catch (error) {
         return reply(id, toolFailure(error));

@@ -148,10 +148,13 @@ describe("discarding a passkey whose registration failed", () => {
         other,
         { rpId: "example.com", credentialId },
       ]);
-      const result = await backend.dispatch({ operation: "discard" });
+      const result = await backend.dispatch({
+        operation: "discard",
+        args: { registration_id: "reg:" + pending.credential_id },
+      });
       expect(result).toEqual({ discarded: true, id: "login-1" });
       expect(login.login.fido2Credentials).toEqual([other]);
-      expect(loadPendingPasskey(dir)).toBeUndefined();
+      expect(loadPendingPasskey(dir, pending.credential_id)).toBeUndefined();
       expect(fs.existsSync(path.join(dir, "pending-passkey.json"))).toBe(false);
     },
   );
@@ -159,7 +162,12 @@ describe("discarding a passkey whose registration failed", () => {
   it("refuses when no registration is pending", async () => {
     const state = fixture();
     state.backend.setUnlockHook(mkdtempSync(path.join(tmpdir(), "akb-discard-")), undefined);
-    await expect(state.backend.dispatch({ operation: "discard" })).rejects.toMatchObject({
+    await expect(
+      state.backend.dispatch({
+        operation: "discard",
+        args: { registration_id: pending.credential_id },
+      }),
+    ).rejects.toMatchObject({
       code: "NO_PENDING_PASSKEY",
     });
   });
@@ -168,9 +176,11 @@ describe("discarding a passkey whose registration failed", () => {
     const { backend, dir } = discardFixture([
       { rpId: "example.com", credentialId: "00000000-0000-4000-8000-000000000456" },
     ]);
-    await expect(backend.dispatch({ operation: "discard" })).rejects.toMatchObject({
+    await expect(
+      backend.dispatch({ operation: "discard", args: { registration_id: pending.credential_id } }),
+    ).rejects.toMatchObject({
       code: "PASSKEY_CHANGED",
     });
-    expect(loadPendingPasskey(dir)).toBeUndefined();
+    expect(loadPendingPasskey(dir, pending.credential_id)).toBeUndefined();
   });
 });
