@@ -462,6 +462,15 @@ $env:AKB_TEST_SCREEN_LOCK = "1"
 node apps/cli/scripts/agentkeybox-e2e.mjs
 ```
 
+## 发版后同步安装源
+
+每次 GitHub 正式版发布后，同步更新 Homebrew tap 和 Scoop bucket。将两个安装源同步到该版本并核对后，再报告发版完成。
+
+1. 从该版本的 GitHub Release 下载 `akb-macos-arm64.tar.gz` 和 `akb-windows-x64.zip`，核对 SHA-256。
+2. 更新 Homebrew 的 `version`、`url` 和 `sha256`。 [安装公式](https://github.com/lengyuqu/homebrew-agentkeybox/blob/HEAD/Formula/agentkeybox.rb)
+3. 更新 Scoop 的 `version`、`architecture.64bit.url` 和 `architecture.64bit.hash`。 [安装清单](https://github.com/lengyuqu/scoop-agentkeybox/blob/HEAD/bucket/agentkeybox.json)
+4. 从两个仓库的默认分支重新读取文件，确认下载地址、版本和校验和均对应本次发行包。
+
 ## 从 macOS 后台版迁移
 
 已有 profile 可保留服务器、登录状态和加密数据。先退出该 profile 的旧服务，再在已解锁的 Mac 上输入一次主密码完成绑定：
