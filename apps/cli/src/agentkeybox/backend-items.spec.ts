@@ -164,6 +164,42 @@ describe("folders", () => {
     ).resolves.toMatchObject({ folder_id: folder.id, folder_name: folder.name });
   });
 
+  it("filters a folder subtree before decryption and supports filtering by purpose", async () => {
+    const child = { id: "child", name: folder.name + "/Production" };
+    const grandchild = { id: "grandchild", name: child.name + "/Deploy" };
+    const neighbor = { id: "neighbor", name: folder.name + "-old" };
+    const { backend, decrypt } = fixture(
+      {
+        root: Object.assign(item("root"), { folderId: folder.id }),
+        nested: Object.assign(item("nested"), {
+          folderId: child.id,
+          fields: [{ name: "agentkeybox.purpose", value: "api-token" }],
+        }),
+        deeper: Object.assign(item("deeper"), { folderId: grandchild.id }),
+        neighbor: Object.assign(item("neighbor"), { folderId: neighbor.id }),
+      },
+      undefined,
+      [folder, child, grandchild, neighbor],
+    );
+    await expect(
+      backend.dispatch({
+        operation: "list",
+        args: { folder: folder.name, recursive: "1", purpose: "api-token" },
+      }),
+    ).resolves.toEqual([
+      expect.objectContaining({ id: "nested", purpose: "api-token", folder_name: child.name }),
+    ]);
+    expect(decrypt.mock.calls.map(([record]) => record.id)).toEqual(["root", "nested", "deeper"]);
+  });
+
+  it("requires a folder for recursive queries before syncing", async () => {
+    const { backend, sync } = fixture({});
+    await expect(
+      backend.dispatch({ operation: "list", args: { recursive: "1", unfiled: "1" } }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    expect(sync).not.toHaveBeenCalled();
+  });
+
   it("shows unfiled imports even when they have no AKB reference", async () => {
     const imported = Object.assign(item("browser-import"), { fields: [] });
     const filed = Object.assign(item("filed"), { folderId: folder.id });
@@ -191,6 +227,12 @@ describe("folders", () => {
     await expect(
       backend.dispatch({ operation: "list", args: { folder: "id:" + duplicate.id } }),
     ).resolves.toEqual([]);
+    await expect(
+      backend.dispatch({
+        operation: "list",
+        args: { folder: "id:" + duplicate.id, recursive: "1" },
+      }),
+    ).rejects.toMatchObject({ code: "AMBIGUOUS_FOLDER" });
   });
 
   it("uses the folder service for creation and rejects an existing name", async () => {

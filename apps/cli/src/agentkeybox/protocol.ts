@@ -54,6 +54,39 @@ export interface Item {
   fields?: { name?: string; value?: string; type?: number }[];
 }
 
+export const PURPOSE_FIELD = "agentkeybox.purpose";
+export const CREDENTIAL_PURPOSES = [
+  "web-login",
+  "ssh-login",
+  "ssh-key",
+  "api-token",
+  "oauth",
+  "cloud-credentials",
+  "database-dsn",
+  "service-account",
+  "webhook-signing",
+  "browser-session",
+  "recovery-codes",
+  "mtls",
+  "other",
+] as const;
+export type CredentialPurpose = (typeof CREDENTIAL_PURPOSES)[number];
+
+function knownPurpose(value: unknown): CredentialPurpose | undefined {
+  return CREDENTIAL_PURPOSES.find((purpose) => purpose === value);
+}
+
+export function parsePurpose(value: string | undefined): CredentialPurpose | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const purpose = knownPurpose(value);
+  if (!purpose) {
+    throw new AkbError("INVALID_ARGUMENT", "Choose a supported credential purpose.", 2);
+  }
+  return purpose;
+}
+
 export function reference(item: Item): string | undefined {
   return item.fields?.find((field) => field.name === "agentkeybox.ref")?.value;
 }
@@ -97,11 +130,14 @@ export function origins(item: Item): string[] {
 }
 
 export function metadata(item: Item) {
+  const labels = item.fields?.filter((field) => field.name === PURPOSE_FIELD);
+  const purpose = labels?.length === 1 ? knownPurpose(labels[0].value) : undefined;
   return {
     id: item.id,
     ref: reference(item),
     name: item.name,
     type: item.type,
+    ...(purpose ? { purpose } : {}),
     username: item.login?.username,
     uris: origins(item),
     // Which sites a passkey is for. The key itself is never shown; `passkey assert` signs with it.

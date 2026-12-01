@@ -82,6 +82,7 @@ describe("MCP tools", () => {
         "akb_create",
         "akb_folder_create",
         "akb_move",
+        "akb_set_purpose",
         "akb_rotate",
         "akb_restore",
         "akb_delete",
@@ -100,7 +101,7 @@ describe("MCP tools", () => {
       deps({ readOnly: true }),
     );
     expect(refused).toMatchObject({ error: { code: -32602 } });
-    for (const name of ["akb_move", "akb_folder_create"]) {
+    for (const name of ["akb_move", "akb_folder_create", "akb_set_purpose"]) {
       const readOnly = deps({ readOnly: true });
       expect(await handleMessage(call(name, {}), readOnly)).toMatchObject({
         error: { code: -32602 },
@@ -131,6 +132,33 @@ describe("MCP tools", () => {
     expect(d.perform).toHaveBeenLastCalledWith("list", { unfiled: "1" });
     await result(d, "akb_find", { folder: "SSH", search: "deploy" });
     expect(d.perform).toHaveBeenLastCalledWith("list", { folder: "SSH", search: "deploy" });
+    await result(d, "akb_find", { folder: "SSH", recursive: true, purpose: "ssh-key" });
+    expect(d.perform).toHaveBeenLastCalledWith("list", {
+      folder: "SSH",
+      recursive: "1",
+      purpose: "ssh-key",
+    });
+  });
+
+  it("uses purpose labels on new and imported items", async () => {
+    const d = deps();
+    await result(d, "akb_create", { name: "CI Token", ref: "ci", purpose: "api-token" });
+    expect(d.perform).toHaveBeenLastCalledWith(
+      "create",
+      expect.objectContaining({ purpose: "api-token" }),
+    );
+    await result(d, "akb_set_purpose", { ref: "id:imported", purpose: "api-token" });
+    expect(d.perform).toHaveBeenLastCalledWith("set", {
+      ref: "id:imported",
+      field: "purpose",
+      value: "api-token",
+    });
+    await result(d, "akb_set_purpose", { ref: "id:imported", purpose: null });
+    expect(d.perform).toHaveBeenLastCalledWith("set", {
+      ref: "id:imported",
+      field: "purpose",
+      value: "",
+    });
   });
 
   it("creates folders and moves imported IDs as one operation", async () => {
@@ -254,6 +282,11 @@ describe("MCP tools", () => {
       ["akb_show", { ref: 5 }],
       ["akb_find", { url: "" }],
       ["akb_find", { folder: 5 }],
+      ["akb_find", { recursive: true }],
+      ["akb_find", { folder: null, recursive: true }],
+      ["akb_find", { folder: "test", recursive: "yes" }],
+      ["akb_find", { purpose: SECRET }],
+      ["akb_set_purpose", { ref: "id:imported", purpose: SECRET }],
       ["akb_move", { refs: ["id:imported"] }],
       ["akb_move", { refs: [], folder: "SSH" }],
       ["akb_create", { name: "x", ref: "r", urls: "not a list" }],

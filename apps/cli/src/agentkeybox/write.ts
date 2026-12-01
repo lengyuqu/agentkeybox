@@ -6,7 +6,15 @@ import { SshKeyExport } from "@bitwarden/common/models/export/ssh-key.export";
 import { CipherType, FieldType } from "@bitwarden/common/vault/enums";
 import { CipherView } from "@bitwarden/common/vault/models/view/cipher.view";
 
-import { AkbError, Item, normalizeUrl, reference } from "./protocol";
+import {
+  AkbError,
+  CredentialPurpose,
+  Item,
+  normalizeUrl,
+  parsePurpose,
+  PURPOSE_FIELD,
+  reference,
+} from "./protocol";
 
 /** Custom fields under this prefix belong to AKB itself and cannot be edited through `set`. */
 export const RESERVED_FIELD_PREFIX = "agentkeybox.";
@@ -20,6 +28,7 @@ const DEFAULT_PASSWORD_LENGTH = 24;
 export interface NewLogin {
   name: string;
   ref: string;
+  purpose?: CredentialPurpose;
   username?: string;
   urls: string[];
   /** Present when the caller supplied the password. Otherwise the vault generates one. */
@@ -40,6 +49,7 @@ export interface FieldChange {
 export interface NewSshKey {
   name: string;
   ref: string;
+  purpose?: CredentialPurpose;
   /** Present when the caller supplied the private key. Otherwise AKB generates a key pair. */
   privateKey?: string;
   generate: boolean;
@@ -114,6 +124,7 @@ export function parseNewLogin(args: Record<string, string>): NewLogin {
   return {
     name,
     ref: parseReferenceName(args.ref),
+    purpose: parsePurpose(args.purpose),
     username: args.username,
     urls: (urls as string[]).map((url) => normalizeUrl(url) as string),
     password: args.password,
@@ -134,7 +145,13 @@ export function parseNewSshKey(args: Record<string, string>): NewSshKey {
   if (args.privateKey !== undefined) {
     checkSize(args.privateKey);
   }
-  return { name, ref: parseReferenceName(args.ref), privateKey: args.privateKey, generate };
+  return {
+    name,
+    ref: parseReferenceName(args.ref),
+    purpose: parsePurpose(args.purpose),
+    privateKey: args.privateKey,
+    generate,
+  };
 }
 
 /**
@@ -157,12 +174,12 @@ export function isTotpSeed(value: string): boolean {
   return /^[A-Za-z2-7]{8,}=*$/.test(secret);
 }
 
-const CHANGEABLE = /^(password|username|notes|totp|private_key|custom:.+)$/;
+const CHANGEABLE = /^(password|username|notes|totp|private_key|purpose|custom:.+)$/;
 
 export function parseFieldChange(args: Record<string, string>): FieldChange {
   const field = args.field;
   if (!field || !CHANGEABLE.test(field)) {
-    throw invalid("Use password, username, notes, totp or custom:<name>.");
+    throw invalid("Use password, username, notes, totp, private_key, purpose or custom:<name>.");
   }
   if (field.startsWith(`custom:${RESERVED_FIELD_PREFIX}`)) {
     throw new AkbError("RESERVED_FIELD", "This field is managed by AgentKeybox.", 2);
@@ -176,6 +193,9 @@ export function parseFieldChange(args: Record<string, string>): FieldChange {
   }
   if (args.value !== undefined) {
     checkSize(args.value);
+  }
+  if (field === "purpose" && args.value !== "") {
+    parsePurpose(args.value);
   }
   if (field === "totp" && args.value !== undefined && !isTotpSeed(args.value)) {
     // The message never repeats the value: a rejected seed is still a secret.
@@ -192,6 +212,21 @@ export function parseFieldChange(args: Record<string, string>): FieldChange {
     generate,
     length: parseLength(args.length),
   };
+}
+
+function setPurpose(view: CipherView, purpose: CredentialPurpose | undefined) {
+  view.fields = (view.fields ?? []).filter((field) => field.name !== PURPOSE_FIELD);
+  if (purpose) {
+    view.fields.push(
+      FieldExport.toView(
+        Object.assign(new FieldExport(), {
+          name: PURPOSE_FIELD,
+          value: purpose,
+          type: FieldType.Text,
+        }),
+      ),
+    );
+  }
 }
 
 /** Build the request the way `bw create item` does, so the SDK sees an ordinary login. */
@@ -212,7 +247,11 @@ export function newLoginView(login: NewLogin, password: string): CipherView {
   credentials.uris = login.urls.map((uri) => Object.assign(new LoginUriExport(), { uri }));
   credentials.fido2Credentials = [];
   request.login = credentials;
-  return CipherExport.toView(request);
+  const view = CipherExport.toView(request);
+  if (login.purpose) {
+    setPurpose(view, login.purpose);
+  }
+  return view;
 }
 
 /** Build an SSH key item. The key material comes from the SDK, never from the reply. */
@@ -229,7 +268,11 @@ export function newSshKeyView(key: NewSshKey, material: SshKeyMaterial): CipherV
     }),
   ];
   request.sshKey = Object.assign(new SshKeyExport(), material);
-  return CipherExport.toView(request);
+  const view = CipherExport.toView(request);
+  if (key.purpose) {
+    setPurpose(view, key.purpose);
+  }
+  return view;
 }
 
 /** Replace the whole key pair: the public key and fingerprint belong to the private key. */
@@ -288,6 +331,10 @@ export function parseMoveRefs(payload: string | undefined): string[] {
  */
 export function applyField(view: CipherView, field: string, value: string) {
   assertEditable(view);
+  if (field === "purpose") {
+    setPurpose(view, value === "" ? undefined : parsePurpose(value));
+    return;
+  }
   if (field === "notes") {
     view.notes = value;
     return;

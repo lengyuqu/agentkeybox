@@ -1066,6 +1066,7 @@ try {
       "akb_create",
       "akb_folder_create",
       "akb_move",
+      "akb_set_purpose",
       "akb_rotate",
       "akb_restore",
       "akb_delete",
@@ -1141,7 +1142,9 @@ try {
   );
   pass("the MCP server finds, runs with redaction, writes only generated values, and leaks none");
 
-  const folderName = "AKB Folder Fixtures/Imported";
+  const folderRootName = "AKB Folder Fixtures";
+  const folderRoot = (await akb(["folder", "create", folderRootName, "--json"])).json.data;
+  const folderName = folderRootName + "/Imported";
   const destination = (await akb(["folder", "create", folderName, "--json"])).json.data;
   assert.equal(destination.name, folderName);
   assert.ok(
@@ -1159,12 +1162,15 @@ try {
       "test/folder-placed",
       "--folder",
       `id:${destination.id}`,
+      "--purpose",
+      "api-token",
       "--generate-password",
       "--json",
     ])
   ).json.data;
   assert.equal(placed.folder_id, destination.id);
   assert.equal(placed.folder_name, folderName);
+  assert.equal(placed.purpose, "api-token");
   const filed = (await akb(["account", "list", "--folder", folderName, "--json"])).json.data;
   assert.deepEqual(
     filed.map((entry) => entry.id),
@@ -1220,6 +1226,42 @@ try {
   const classified = toolBody(refiled.replies.get(4));
   assert.equal(classified.folder_name, "AKB Folder Fixtures/Classified");
   assert.equal(classified.ref, undefined);
+
+  const parent = `id:${folderRoot.id}`;
+  assert.deepEqual((await akb(["account", "list", "--folder", parent, "--json"])).json.data, []);
+  const subtree = (await akb(["account", "list", "--folder", parent, "--recursive", "--json"])).json
+    .data;
+  assert.deepEqual(
+    subtree.map((entry) => entry.id).sort(),
+    [imported.id, manual.id, placed.id].sort(),
+  );
+  pass("recursive CLI queries include descendants while direct queries match one folder");
+
+  const purposeUse = await mcp([
+    initialize,
+    toolCall(1, "akb_set_purpose", { ref: importRefs[0], purpose: "web-login" }),
+    toolCall(2, "akb_find", { folder: folderRootName, recursive: true, purpose: "web-login" }),
+    toolCall(3, "akb_find", { folder: folderRootName, recursive: true, purpose: "api-token" }),
+  ]);
+  assert.equal(toolBody(purposeUse.replies.get(1)).purpose, "web-login");
+  const importMatches = toolBody(purposeUse.replies.get(2));
+  assert.deepEqual(
+    importMatches.map((entry) => entry.id),
+    [imported.id],
+  );
+  assert.ok(importMatches[0].credential_fields.includes("password"));
+  const apiMatches = toolBody(purposeUse.replies.get(3));
+  assert.deepEqual(
+    apiMatches.map((entry) => entry.id),
+    [placed.id],
+  );
+  assert.ok(apiMatches[0].credential_fields.includes("password"));
+  await akb(["item", "set", importRefs[0], "--field", "purpose", "--stdin", "--json"], "");
+  const clearedPurpose = (await akb(["account", "show", importRefs[0], "--json"])).json.data;
+  assert.equal(clearedPurpose.purpose, undefined);
+  assert.equal(clearedPurpose.folder_id, classifiedFolder.id);
+  pass("MCP labels imported credentials by ID and filters recursive results by purpose");
+
   for (const ref of importRefs) {
     const value = await akb(["credential", "get", ref, "--field", "password", "--raw"]);
     assert.ok(value.stdout === secret, "Reclassification preserves the original credential");

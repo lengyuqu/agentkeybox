@@ -173,13 +173,28 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 ./akb --profile home account list --unfiled --json
 ./akb --profile home item move "id:<条目ID>" --folder "基础设施/SSH"
 ./akb --profile home account list --folder "基础设施/SSH" --json
+./akb --profile home account list --folder "基础设施" --recursive --json
 ./akb --profile home item move "id:<条目ID>" --unfiled
 ```
 
 - `account list` 和 `account show` 返回 `folder_id` 和 `folder_name`。未分配文件夹的条目返回 `null`。列表可以把目录筛选与 `--search` 或 `--url` 合用。
 - `--folder` 接受精确名称或 `id:<文件夹UUID>`。嵌套名称用完整路径。同名文件夹可用 ID 消歧。`item create --folder` 可把登录或 SSH 密钥直接存入已有文件夹。
+- 加上 `--recursive` 可查询指定文件夹及其子目录，并在解密条目前筛选文件夹 ID。MCP 对应 `akb_find` 的 `recursive: true`。递归查询使用唯一的文件夹路径。
 - 浏览器导入或手动创建的条目可以用 `account list --unfiled` 找到。Agent 可根据名称、地址和字段名选择目录，再用原生条目 ID 移动。一次可提交多个条目 ID 并归入同一目录。`--unfiled` 会解除已有目录归属。
 - MCP 通过 `akb_folders` 列目录，使用 `akb_find` 和 `akb_create` 的 `folder` 参数筛选或指定目录。`akb_folder_create` 创建文件夹，`akb_move` 接收 `refs` 数组和 `folder`。筛选或移动时，`folder: null` 表示不分配文件夹。
+
+## 标记凭据用途
+
+`purpose` 是可在发现结果中查看的用途标签。例如 API Token 可标为 `api-token`，Agent 用 `purpose` 选条目，再根据 `credential_fields` 选择要使用的字段。
+
+```bash
+printf '%s' api-token | ./akb --profile home item set "id:<条目ID>" --field purpose --stdin
+./akb --profile home account list --folder "基础设施" --recursive --purpose api-token --json
+```
+
+- 创建时用 `item create --purpose`。已有条目可按原生 ID 设置，向 `item set --field purpose --stdin` 提供空输入可清除标签。
+- MCP 的 `akb_create` 可填写 `purpose`，`akb_set_purpose` 给现有条目标记或用 `null` 清除。`akb_find` 支持按 `purpose` 筛选。
+- 用途可选 `web-login`、`ssh-login`、`ssh-key`、`api-token`、`oauth`、`cloud-credentials`、`database-dsn`、`service-account`、`webhook-signing`、`browser-session`、`recovery-codes`、`mtls` 和 `other`。
 
 ## 审计日志
 
@@ -246,8 +261,8 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 | 工具                  | 作用                                                                           |
 | --------------------- | ------------------------------------------------------------------------------ |
 | `akb_status`          | 保险库是否已解锁。锁着时让用户自己在终端里 `akb auth unlock`，绝不索要主密码   |
-| `akb_find`            | 按网址、文字或文件夹查找条目，只返回元数据                                     |
-| `akb_show`            | 查看条目的文件夹、字段和域名                                                   |
+| `akb_find`            | 按网址、文字、文件夹或用途找条目，支持递归目录查询                             |
+| `akb_show`            | 查看条目的文件夹、用途、字段和域名                                             |
 | `akb_folders`         | 列出个人文件夹的名称和 ID                                                      |
 | `akb_run`             | 用指定登录的值设置环境变量并运行命令，输出里的值被打码。这是使用凭据的唯一途径 |
 | `akb_passkey_assert`  | 用登录里的通行密钥对网站的挑战签名，返回签好的响应，私钥不出保险库             |
@@ -255,6 +270,7 @@ ssh-keygen -t ed25519 -N "" -f /tmp/k -q && ./akb --profile home item create --t
 | `akb_create`          | 新建登录（密码只能由 AKB 生成）或 SSH 密钥条目（`type: ssh`，生成 Ed25519）    |
 | `akb_folder_create`   | 新建个人文件夹                                                                 |
 | `akb_move`            | 批量移动现有条目，可用原生 ID 整理导入条目                                     |
+| `akb_set_purpose`     | 设置或清除一个条目的用途标签                                                   |
 | `akb_rotate`          | 把密码或 SSH 密钥对（`field: private_key`）换成新生成的                        |
 | `akb_passkey_discard` | 撤销注册失败留下的通行密钥，只删刚创建的那一个                                 |
 | `akb_restore`         | 把回收站里的登录恢复回来                                                       |
@@ -358,7 +374,7 @@ CNB 流水线（`.cnb.yml`）在每次推送和合并请求时运行单元测试
 
 `policy.spec` 的 POSIX 文件权限位断言（期望 0600）只在 POSIX 平台执行：Windows 报告 0666，私有访问由 profile 目录的 DACL 检查保证，该断言在 Windows 上跳过。2026-11-23 在 Windows 上 167 项单元测试全部通过，类型检查无错误。
 
-集成脚本使用固定镜像 digest 启动临时 Vaultwarden 容器，默认绑定回环地址。它随机生成测试账户和凭据，并在结束后清理测试目录与容器。默认 39 项检查，涵盖登录和会话、精确读取、等价域名、凭据注入、命令超时、写入冲突重试、导入条目的文件夹分类、通行密钥创建和撤销、审计日志，以及断网时拒绝读取。Windows 实际锁屏是额外的可选检查。
+集成脚本使用固定镜像 digest 启动临时 Vaultwarden 容器，默认绑定回环地址。它随机生成测试账户和凭据，并在结束后清理测试目录与容器。默认 41 项检查，涵盖登录和会话、精确读取、等价域名、凭据注入、命令超时、写入冲突重试、导入条目的文件夹分类、递归查询、用途标记、通行密钥创建和撤销、审计日志，以及断网时拒绝读取。Windows 实际锁屏是额外的可选检查。
 
 在 Windows 上运行端到端的前提，都是实际踩过的：
 

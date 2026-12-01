@@ -118,6 +118,8 @@ akb --profile home run \
 
 用 `akb_folders` 列出文件夹，给 `akb_find` 传入 `folder: null` 查找未分配文件夹的导入条目，再用 `akb_move` 按条目 ID 归类。CLI 对应 `folder list`、`account list --unfiled` 和 `item move`。
 
+`akb_find` 可用 `recursive: true` 查询子目录。用 `akb_set_purpose` 给已有条目标记用途后，再用 `purpose: "api-token"` 等条件筛选。
+
 ## 安全模型与限制
 
 AgentKeybox 的设计目标：

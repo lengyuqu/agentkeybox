@@ -1,7 +1,7 @@
 import { ErrorResponse } from "@bitwarden/common/models/response/error.response";
 import { CipherType, FieldType } from "@bitwarden/common/vault/enums";
 
-import { AkbError } from "./protocol";
+import { AkbError, metadata } from "./protocol";
 import {
   applyField,
   applySshKey,
@@ -308,6 +308,26 @@ describe("assertEditable", () => {
 });
 
 describe("applyField", () => {
+  it("can set and clear a purpose without moving password values", () => {
+    const view = login();
+    applyField(view, "purpose", "api-token");
+    expect(view.login.password).toBe("old-pw");
+    expect(metadata(view).purpose).toBe("api-token");
+    applyField(view, "purpose", "");
+    expect(metadata(view)).not.toHaveProperty("purpose");
+    expect(view.login.password).toBe("old-pw");
+    expect(view.fields).toHaveLength(1);
+  });
+
+  it("validates purpose labels before writing", () => {
+    expect(() => parseNewLogin({ ...base, purpose: "unexpected-sensitive-value" })).toThrow(
+      "Choose a supported credential purpose.",
+    );
+    expect(() =>
+      parseFieldChange({ ref: "id:one", field: "purpose", value: "unexpected" }),
+    ).toThrow("Choose a supported credential purpose.");
+  });
+
   it("changes only the requested field", () => {
     const view = login();
     applyField(view, "password", "new-pw");

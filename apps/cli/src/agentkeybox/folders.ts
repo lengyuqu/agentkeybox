@@ -59,3 +59,25 @@ export function folderMetadata(
 ) {
   return { folder_id: id ?? null, folder_name: id ? (folders?.get(id)?.name ?? null) : null };
 }
+
+/** Vault folders encode nesting in their names, separated by a slash. */
+export function folderTreeIds(
+  folders: ReadonlyMap<string, FolderInfo>,
+  root: FolderInfo,
+): ReadonlySet<string> {
+  const ids = new Set([root.id]);
+  const prefix = root.name + "/";
+  for (const folder of folders.values()) {
+    if (folder.id !== root.id && folder.name === root.name) {
+      throw new AkbError(
+        "AMBIGUOUS_FOLDER",
+        "Several folders share this path. Choose a unique path for recursive queries.",
+        6,
+      );
+    }
+    if (folder.name.startsWith(prefix)) {
+      ids.add(folder.id);
+    }
+  }
+  return ids;
+}

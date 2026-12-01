@@ -1,6 +1,12 @@
 import { Writable } from "node:stream";
 
-import { AkbError, parseSecretSpecsPayload, SecretSpec } from "./protocol";
+import {
+  AkbError,
+  CREDENTIAL_PURPOSES,
+  parsePurpose,
+  parseSecretSpecsPayload,
+  SecretSpec,
+} from "./protocol";
 import { TIMEOUT_EXIT_CODE } from "./run";
 
 /**
@@ -56,6 +62,12 @@ const REF = {
 const FOLDER = {
   type: ["string", "null"],
   description: "Exact folder name or id:<uuid>. Use null for unfiled.",
+};
+
+const PURPOSE = {
+  type: "string",
+  enum: CREDENTIAL_PURPOSES,
+  description: "An explicit non-secret credential purpose, for example api-token.",
 };
 
 function invalid(message: string): AkbError {
@@ -131,13 +143,15 @@ const TOOLS: Tool[] = [
   {
     name: "akb_find",
     description:
-      "Find items by site, text or folder. Results include the item ID, folder and available credential fields. Use folder: null to find imports and other items that still need filing.",
+      "Find items by site, text, purpose or folder. Results include the item ID, folder, explicit purpose and available credential fields. Use recursive: true with a named folder to include its subfolders, or folder: null to find unfiled items.",
     inputSchema: {
       type: "object",
       properties: {
         url: { type: "string", description: "A domain or address, for example github.com." },
         search: { type: "string", description: "Matches name, reference or username." },
         folder: FOLDER,
+        recursive: { type: "boolean", description: "Include subfolders of the specified folder." },
+        purpose: PURPOSE,
         trashed: {
           type: "boolean",
           description: "List deleted logins instead (with search, not url), to restore one.",
@@ -147,13 +161,23 @@ const TOOLS: Tool[] = [
     call: (input, deps) => {
       const url = text(input, "url");
       const search = text(input, "search");
+      const purpose = parsePurpose(text(input, "purpose"));
+      const folder = folderArguments(input);
       if (input.trashed !== undefined && typeof input.trashed !== "boolean") {
         throw invalid("Provide trashed as true or false.");
+      }
+      if (input.recursive !== undefined && typeof input.recursive !== "boolean") {
+        throw invalid("Provide recursive as true or false.");
+      }
+      if (input.recursive === true && folder.folder === undefined) {
+        throw invalid("Recursive queries require a specific folder.");
       }
       return deps.perform("list", {
         ...(url === undefined ? {} : { url }),
         ...(search === undefined ? {} : { search }),
-        ...folderArguments(input),
+        ...folder,
+        ...(input.recursive === true ? { recursive: "1" } : {}),
+        ...(purpose === undefined ? {} : { purpose }),
         ...(input.trashed === true ? { trashed: "1" } : {}),
       });
     },
@@ -161,7 +185,7 @@ const TOOLS: Tool[] = [
   {
     name: "akb_show",
     description:
-      "Describe an item's folder, fields and addresses. Use its ID for an imported item.",
+      "Describe an item's folder, explicit purpose, fields and addresses. Use its ID for an imported item.",
     inputSchema: { type: "object", properties: { ref: REF }, required: ["ref"] },
     call: (input, deps) => deps.perform("show", { ref: text(input, "ref", true) as string }),
   },
@@ -345,6 +369,7 @@ const TOOLS: Tool[] = [
         },
         username: { type: "string" },
         folder: FOLDER,
+        purpose: PURPOSE,
         urls: { type: "array", maxItems: 16, items: { type: "string" } },
         length: { type: "integer", minimum: 8, maximum: 128, description: "Default 24." },
       },
@@ -362,6 +387,7 @@ const TOOLS: Tool[] = [
       const username = text(input, "username");
       const length = whole(input, "length");
       const destination = folderArguments(input);
+      const purpose = parsePurpose(text(input, "purpose"));
       if (type === "ssh") {
         if (username !== undefined || urls.length > 0 || length !== undefined) {
           throw invalid("Username, urls and length are for logins.");
@@ -372,6 +398,7 @@ const TOOLS: Tool[] = [
           ref: text(input, "ref", true) as string,
           generate: "1",
           ...destination,
+          ...(purpose === undefined ? {} : { purpose }),
         });
       }
       return deps.perform("create", {
@@ -380,6 +407,7 @@ const TOOLS: Tool[] = [
         urls: JSON.stringify(urls),
         generate: "1",
         ...destination,
+        ...(purpose === undefined ? {} : { purpose }),
         ...(username === undefined ? {} : { username }),
         ...(length === undefined ? {} : { length }),
       });
@@ -418,6 +446,26 @@ const TOOLS: Tool[] = [
         throw invalid("Provide the destination folder, or null to unfile.");
       }
       return deps.perform("move", { refs: JSON.stringify(input.refs), ...folderArguments(input) });
+    },
+  },
+  {
+    name: "akb_set_purpose",
+    description:
+      "Label an existing item's credential purpose. Use its ID for an imported item and null to clear the label.",
+    write: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        ref: REF,
+        purpose: { ...PURPOSE, type: ["string", "null"], enum: [...CREDENTIAL_PURPOSES, null] },
+      },
+      required: ["ref", "purpose"],
+    },
+    call: (input, deps) => {
+      const ref = text(input, "ref", true) as string;
+      const value =
+        input.purpose === null ? "" : (parsePurpose(text(input, "purpose", true)) as string);
+      return deps.perform("set", { ref, field: "purpose", value });
     },
   },
   {

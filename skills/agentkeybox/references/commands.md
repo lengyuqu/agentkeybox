@@ -20,10 +20,10 @@
 
 ## 发现（不返回字段值）
 
-| 命令                 | 参数                                                                        | 说明                                                    |
-| -------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `account list`       | `--search <text>` `--url <url>` `--trashed` `--folder <folder>` `--unfiled` | 返回名称、引用、用户名、地址和文件夹元数据              |
-| `account show <ref>` | —                                                                           | 查看文件夹、域名、通行密钥 RP ID 和 `credential_fields` |
+| 命令                 | 参数                                                                                                          | 说明                                                          |
+| -------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `account list`       | `--search <text>` `--url <url>` `--trashed` `--folder <folder>` `--recursive` `--unfiled` `--purpose <label>` | 返回名称、引用、用途、用户名、地址和文件夹元数据              |
+| `account show <ref>` | —                                                                                                             | 查看文件夹、用途、域名、通行密钥 RP ID 和 `credential_fields` |
 
 引用格式：`id:<UUID>` 或 `ref:<精确名称>`。`ref` 对应 `agentkeybox.ref` 自定义字段；重复引用报 `AMBIGUOUS_MATCH`，用 `id:` 消歧。名称片段/裸词报 `INVALID_REFERENCE`。
 
@@ -42,6 +42,8 @@
 | `item move <refs...> --unfiled`         | 解除所选条目的目录归属   |
 
 文件夹可用精确名称或 `id:<文件夹UUID>`，同名时用 ID。浏览器导入和手动创建的条目可以通过 `account list` 返回的原生 ID 移动。分类时根据文件夹、名称、地址和可用字段判断用途。
+
+`account list --folder <folder> --recursive` 查询一个路径及其子目录，可结合 `--purpose api-token` 筛选。给已有条目标记用途可执行 `printf '%s' api-token | akb item set "id:<条目ID>" --field purpose --stdin`，空输入可清除标签。创建时用 `item create --purpose <label>`。
 
 ## 凭据
 
@@ -118,11 +120,12 @@
 
 ## MCP
 
-`akb mcp [--read-only]` — stdio 服务。工具包括 `akb_status`、`akb_find`、`akb_show`、`akb_folders`、`akb_run`、`akb_passkey_assert`、`akb_passkey_create`、`akb_passkey_discard`、`akb_create`、`akb_folder_create`、`akb_move`、`akb_rotate`、`akb_restore` 和 `akb_delete`。
+`akb mcp [--read-only]` — stdio 服务。工具包括 `akb_status`、`akb_find`、`akb_show`、`akb_folders`、`akb_run`、`akb_passkey_assert`、`akb_passkey_create`、`akb_passkey_discard`、`akb_create`、`akb_folder_create`、`akb_move`、`akb_set_purpose`、`akb_rotate`、`akb_restore` 和 `akb_delete`。
 
 - 无工具返回字段值；写入工具忽略传入的 `password` 等字段。
 - `akb_run` 是非 shell、无 stdin、`command` 与参数分开给；默认 120s 超时，最长 600s，超时退出码 124；每路输出最多 64 KiB。
 - `akb_find` 和 `akb_create` 可传 `folder`。在 `akb_find` 中，`folder: null` 只查找未分配文件夹的条目。`akb_folder_create` 接收 `name`，`akb_move` 接收 `refs` 数组及 `folder`。移动时用 `folder: null` 解除归属。
+- `akb_find` 可组合文件夹名、`recursive: true` 和 `purpose`。`akb_set_purpose` 接收条目 `ref` 和 `purpose`，用 `purpose: null` 清除用途标签。
 - `--read-only` 只提供 `akb_status` / `akb_find` / `akb_show` / `akb_folders` / `akb_run` / `akb_passkey_assert`。
 - 协议手写实现 `initialize` / `ping` / `tools/list` / `tools/call`，未引入 MCP SDK。前台模式会话密钥暂存进程环境，并发会互相取走 —— 逐个调用。
 

@@ -16,6 +16,26 @@ describe("AgentKeybox credential boundary", () => {
     expect(output).not.toContain("secret-");
     expect(metadata(item).credential_fields).toContain("custom:token");
   });
+  it("only publishes a unique known purpose and keeps its storage field out of the credential fields", () => {
+    const labelled = {
+      ...item,
+      fields: [...item.fields, { name: "agentkeybox.purpose", value: "api-token" }],
+    };
+    expect(metadata(labelled)).toMatchObject({ purpose: "api-token" });
+    expect(metadata(labelled).credential_fields).not.toContain("custom:agentkeybox.purpose");
+    expect(
+      metadata({
+        ...labelled,
+        fields: [...labelled.fields, { name: "agentkeybox.purpose", value: "ssh-key" }],
+      }),
+    ).not.toHaveProperty("purpose");
+    const unknown = {
+      ...item,
+      fields: [...item.fields, { name: "agentkeybox.purpose", value: "secret-unexpected-value" }],
+    };
+    expect(metadata(unknown)).not.toHaveProperty("purpose");
+    expect(JSON.stringify(metadata(unknown))).not.toContain("secret-");
+  });
   it("reads only an explicitly selected field", () => {
     expect(credential(item, "custom:token")).toBe("secret-token");
     expect(() => credential(item, "token")).toThrow("custom:");

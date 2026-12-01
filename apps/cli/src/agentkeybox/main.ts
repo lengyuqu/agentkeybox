@@ -123,6 +123,8 @@ account
   .option("--search <text>", "Match name, reference or username")
   .option("--url <url>", "Only logins that match this address, using the vault's domain rules")
   .option("--folder <folder>", "Match an exact folder name or id:<uuid>")
+  .option("--recursive", "Include subfolders of --folder")
+  .option("--purpose <label>", "Filter by credential purpose")
   .option("--unfiled", "Match items outside a folder")
   .option("--trashed", "List deleted logins instead, so one can be restored")
   .action((options) =>
@@ -130,6 +132,8 @@ account
       ...(options.search ? { search: options.search } : {}),
       ...(options.url === undefined ? {} : { url: options.url }),
       ...(options.folder === undefined ? {} : { folder: options.folder }),
+      ...(options.recursive ? { recursive: "1" } : {}),
+      ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
       ...(options.unfiled ? { unfiled: "1" } : {}),
       ...(options.trashed ? { trashed: "1" } : {}),
     }),
@@ -265,6 +269,7 @@ item
   .requiredOption("--ref <name>", "Reference for ref:<name>; must not be used by another item")
   .option("--type <type>", "Item type: login (default) or ssh", "login")
   .option("--folder <folder>", "Place the item in an existing folder by exact name or id:<uuid>")
+  .option("--purpose <label>", "Set a non-secret credential purpose")
   .option("--username <username>")
   .option(
     "--url <url>",
@@ -307,6 +312,7 @@ item
         name: options.name,
         ref: options.ref,
         ...(options.folder === undefined ? {} : { folder: options.folder }),
+        ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
         ...(options.privateKeyStdin ? { privateKey: await readValue() } : {}),
         ...(options.generateKey ? { generate: "1" } : {}),
       });
@@ -329,6 +335,7 @@ item
       name: options.name,
       ref: options.ref,
       ...(options.folder === undefined ? {} : { folder: options.folder }),
+      ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
       urls: JSON.stringify(options.url),
       ...(options.username === undefined ? {} : { username: options.username }),
       ...(options.passwordStdin ? { password: await readValue() } : {}),
@@ -339,7 +346,10 @@ item
 item
   .command("set <ref>")
   .description("Change one field of an item and leave the rest of the item as it is")
-  .requiredOption("--field <name>", "password, username, notes, totp, private_key, custom:<name>")
+  .requiredOption(
+    "--field <name>",
+    "password, username, notes, totp, private_key, purpose, custom:<name>",
+  )
   .option("--stdin", "Read the new value from standard input")
   .option("--generate", "Generate a new value (password or private_key field only)")
   .option("--length <number>", "Generated password length, 8 to 128 (default 24)")
