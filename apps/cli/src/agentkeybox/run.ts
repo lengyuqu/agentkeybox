@@ -47,7 +47,7 @@ export function runWithSecrets(
   sinks: RunSinks = { out: process.stdout, err: process.stderr },
   options: RunOptions = {},
 ): Promise<RunOutcome> {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+  const env = Object.assign(Object.create(null) as NodeJS.ProcessEnv, process.env);
   for (const name of INTERNAL_ENVIRONMENT) {
     delete env[name];
   }

@@ -177,7 +177,7 @@ it("does not resend an unconfirmed rotation or reuse its ID for different inputs
   try {
     const first = fixture({ a: login("a") });
     first.backend.setUnlockHook(dir, undefined);
-    first.update.mockRejectedValueOnce(new Error("connection closed"));
+    first.update.mockRejectedValueOnce(new Error("connection closed after a possible conflict"));
     await expect(first.backend.dispatch({ operation: "set", args })).rejects.toMatchObject({
       code: "ROTATION_UNCONFIRMED",
     });
@@ -193,6 +193,46 @@ it("does not resend an unconfirmed rotation or reuse its ID for different inputs
       ).rejects.toMatchObject({ code: "REQUEST_ID_CONFLICT" });
     }
     expect(fresh.update).not.toHaveBeenCalled();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("retries a confirmed rotation conflict against the fresh item and keeps the request ID bound", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "akb-rotation-conflict-"));
+  const args = { ref: "id:a", field: "password", generate: "1", request_id: "test-request" };
+  const login = (id: string, name: string) =>
+    Object.assign(item(id), { type: 1, name, login: { password: "fixture-before" } });
+  try {
+    const first = fixture({ a: login("a", "before") });
+    first.backend.setUnlockHook(dir, undefined);
+    first.sync.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+      first.state.next({ a: login("a", "after") });
+      return true;
+    });
+    first.update.mockRejectedValue({ statusCode: 409 });
+    await expect(first.backend.dispatch({ operation: "set", args })).rejects.toMatchObject({
+      code: "WRITE_CONFLICT",
+    });
+    expect(first.update.mock.calls.map(([view]) => [view.name, view.login?.password])).toEqual([
+      ["before", "fixture-generated"],
+      ["after", "fixture-generated"],
+    ]);
+
+    const fresh = fixture({ a: login("a", "after"), b: login("b", "other") });
+    fresh.backend.setUnlockHook(dir, undefined);
+    await expect(
+      fresh.backend.dispatch({ operation: "set", args: { ...args, ref: "id:b" } }),
+    ).rejects.toMatchObject({ code: "REQUEST_ID_CONFLICT" });
+    await expect(fresh.backend.dispatch({ operation: "set", args })).resolves.toMatchObject({
+      id: "a",
+      replayed: false,
+    });
+    await expect(fresh.backend.dispatch({ operation: "set", args })).resolves.toMatchObject({
+      id: "a",
+      replayed: true,
+    });
+    expect(fresh.update).toHaveBeenCalledTimes(1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

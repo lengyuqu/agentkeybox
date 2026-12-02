@@ -1236,6 +1236,44 @@ try {
   await verifyLostRotation(toolBody(written.replies.get(1)).id, "password", "password");
   await verifyLostRotation(sshGen.json.data.id, "private_key", "public_key");
 
+  const conflictTarget = toolBody(written.replies.get(1)).id;
+  const conflictRotation = [
+    "item",
+    "set",
+    "id:" + conflictTarget,
+    "--field",
+    "password",
+    "--generate",
+    "--request-id",
+    randomUUID(),
+    "--json",
+  ];
+  let conflictPuts = 0;
+  interceptVaultRequest = (request, response, url) => {
+    if (request.method !== "PUT" || url.pathname !== "/api/ciphers/" + conflictTarget) {
+      return false;
+    }
+    if (++conflictPuts > 2) {
+      return false;
+    }
+    request.resume();
+    response
+      .writeHead(409, { "Content-Type": "application/json" })
+      .end(JSON.stringify({ message: "Conflict" }));
+    return true;
+  };
+  try {
+    const conflict = await akb(conflictRotation, undefined, 8);
+    assert.equal(conflict.json.error.code, "WRITE_CONFLICT");
+    assert.equal(conflictPuts, 2, "A confirmed conflict is retried once");
+    assert.equal((await akb(conflictRotation)).json.data.replayed, false);
+    assert.equal((await akb(conflictRotation)).json.data.replayed, true);
+    assert.equal(conflictPuts, 3, "The same request recovers after conflict and then replays");
+    pass("rotation recovers from a confirmed HTTP conflict using the same request ID");
+  } finally {
+    interceptVaultRequest = undefined;
+  }
+
   const removedByMcp = await mcp([initialize, toolCall(1, "akb_delete", { ref: "ref:test/mcp" })]);
   assert.equal(toolBody(removedByMcp.replies.get(1)).deleted, true);
   await akb(["credential", "get", "ref:test/mcp", "--field", "password", "--json"], undefined, 5);

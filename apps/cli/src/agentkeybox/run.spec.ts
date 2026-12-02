@@ -5,7 +5,12 @@ import { constants } from "node:os";
 import { win32 } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 
-import { parseSecretSpec, parseSecretSpecs, parseSecretSpecsPayload } from "./protocol";
+import {
+  parseSecretSpec,
+  parseSecretSpecs,
+  parseSecretSpecsPayload,
+  resolveSecrets,
+} from "./protocol";
 import { runWithSecrets, TIMEOUT_EXIT_CODE } from "./run";
 
 function collector() {
@@ -44,6 +49,15 @@ describe("runWithSecrets", () => {
       { TOKEN: secret },
     );
     expect(result.out).toBe("true");
+  });
+
+  it("injects and redacts a variable named __proto__", async () => {
+    const values = await resolveSecrets(
+      [{ id: "one", login: { password: secret } }],
+      parseSecretSpecs(["__proto__=id:one"]),
+    );
+    const result = await run("console.log(process.env['__proto__'])", values);
+    expect(result).toEqual({ code: 0, out: "[REDACTED:__proto__]\n", err: "" });
   });
 
   it("redacts standard error as well", async () => {

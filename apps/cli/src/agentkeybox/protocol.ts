@@ -397,7 +397,7 @@ export async function resolveSecrets(
   totp?: TotpGenerator,
   minTotpSeconds = 3,
 ): Promise<Record<string, string>> {
-  const values: Record<string, string> = {};
+  const values = Object.create(null) as Record<string, string>;
   for (const [index, spec] of specs.entries()) {
     try {
       const item = selectItem(items, spec.ref);

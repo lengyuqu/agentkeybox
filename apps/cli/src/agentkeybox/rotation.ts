@@ -9,6 +9,7 @@ import { FieldView } from "@bitwarden/common/vault/models/view/field.view";
 import { AkbError } from "./protocol";
 
 const MARKER = "agentkeybox.rotation";
+type ReceiptState = "pending" | "applied" | "conflict";
 
 /** The profile lock serializes callers. Persist the intent before sending a PUT,
  * and store its proof in the same encrypted cipher update as the generated value.
@@ -17,6 +18,7 @@ const MARKER = "agentkeybox.rotation";
 export class RotationRequest {
   private readonly path: string;
   private readonly binding: string;
+  private retryAfterConflict = false;
 
   constructor(
     dir: string,
@@ -44,13 +46,13 @@ export class RotationRequest {
   }
 
   replayed(view: CipherView): boolean {
-    let receipt: { binding: string; state: string } | undefined;
+    let receipt: { binding: string; state: ReceiptState } | undefined;
     try {
       receipt = JSON.parse(readFileSync(this.path, "utf8"));
       if (
         !receipt ||
         typeof receipt.binding !== "string" ||
-        !["pending", "applied"].includes(receipt.state)
+        !["pending", "applied", "conflict"].includes(receipt.state)
       ) {
         throw RotationRequest.unconfirmed();
       }
@@ -67,9 +69,10 @@ export class RotationRequest {
     }
     const confirmed = view.fields?.some((f) => f.name === MARKER && f.value === this.binding);
     if (!confirmed) {
-      if (receipt) {
+      if (receipt?.state === "pending") {
         throw RotationRequest.unconfirmed();
       }
+      this.retryAfterConflict = receipt?.state === "conflict";
       return false;
     }
     this.confirm();
@@ -77,6 +80,11 @@ export class RotationRequest {
   }
 
   reserve() {
+    if (this.retryAfterConflict) {
+      this.save("pending");
+      this.retryAfterConflict = false;
+      return;
+    }
     writeFileSync(this.path, JSON.stringify({ binding: this.binding, state: "pending" }), {
       flag: "wx",
       mode: 0o600,
@@ -93,9 +101,17 @@ export class RotationRequest {
   }
 
   confirm() {
+    this.save("applied");
+  }
+
+  markConflict() {
+    this.save("conflict");
+  }
+
+  private save(state: ReceiptState) {
     const tmp = this.path + "." + randomUUID() + ".tmp";
     try {
-      writeFileSync(tmp, JSON.stringify({ binding: this.binding, state: "applied" }), {
+      writeFileSync(tmp, JSON.stringify({ binding: this.binding, state }), {
         flag: "wx",
         mode: 0o600,
         flush: true,

@@ -7,6 +7,7 @@ import {
   applySshKey,
   assertEditable,
   assertReferenceFree,
+  isConfirmedWriteConflict,
   newLoginView,
   newSshKeyView,
   parseExactRef,
@@ -135,6 +136,12 @@ describe("parseFieldChange", () => {
     expect(() =>
       parseFieldChange({ ref: "id:x", field: "notes", value: "note", request_id: "test" }),
     ).toThrow("request ID");
+  });
+
+  it("rejects password length for SSH key changes", () => {
+    const args = { ref: "id:x", field: "private_key", generate: "1", request_id: "ssh" };
+    expect(() => parseFieldChange({ ...args, length: "32" })).toThrow("Length is for passwords.");
+    expect(parseFieldChange({ ...args, field: "password", length: "32" }).length).toBe(32);
   });
 
   it("keeps AgentKeybox's own fields out of reach", () => {
@@ -484,6 +491,36 @@ describe("isTotpSeed", () => {
 });
 
 describe("writeFailure", () => {
+  it("requires a definite HTTP conflict before retrying an identified rotation", () => {
+    const stale =
+      "The client copy of this cipher is out of date. Resolve the conflict and try again.";
+    const sdk = { name: "EditCipherError", variant: "Api" };
+    for (const error of [
+      { statusCode: 409 },
+      new ErrorResponse({ Message: stale }, 400),
+      { ...sdk, message: "error in response: status code 409 Conflict: {}" },
+      {
+        ...sdk,
+        message:
+          "Error from API: error in response: status code 400 Bad Request: " +
+          JSON.stringify({ message: stale }),
+      },
+    ]) {
+      expect(isConfirmedWriteConflict(error)).toBe(true);
+    }
+    for (const error of [
+      new Error("409 Conflict"),
+      { statusCode: 400, message: "Conflict mentioned in unrelated body" },
+      {
+        ...sdk,
+        message: 'error in response: status code 500 Internal Server Error: "409 Conflict"',
+      },
+      { ...sdk, variant: "Repository", message: "error in response: status code 409 Conflict: {}" },
+    ]) {
+      expect(isConfirmedWriteConflict(error)).toBe(false);
+    }
+  });
+
   it("recognises a stale copy as a conflict", () => {
     for (const text of [
       "The client copy of this cipher is out of date. Resolve the conflict and try again.",

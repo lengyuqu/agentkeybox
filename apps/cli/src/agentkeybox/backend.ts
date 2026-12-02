@@ -72,6 +72,7 @@ import {
   assertEditable,
   assertReferenceFree,
   FieldChange,
+  isConfirmedWriteConflict,
   NewLogin,
   newLoginView,
   NewSshKey,
@@ -409,22 +410,15 @@ export class Backend {
         rotation.stamp(view);
         rotation.reserve();
       }
+      let updated: CipherView;
       try {
-        const updated = await this.services.cipherService.updateWithServer(view, userId);
-        if (!updated?.id) {
-          throw new Error("No item was returned");
-        }
-        rotation?.confirm();
-        return {
-          ...metadata(updated),
-          ...(rotation ? { request_id: change.requestId, replayed: false } : {}),
-        };
+        updated = await this.services.cipherService.updateWithServer(view, userId);
       } catch (error) {
-        // Only a fresh sync can establish what happened to a keyed PUT. Never
-        // infer permission to send it again from an upstream error message.
-        if (rotation) {
+        // With an unknown outcome, preserve the pending receipt for a later sync.
+        if (rotation && !isConfirmedWriteConflict(error)) {
           throw RotationRequest.unconfirmed();
         }
+        rotation?.markConflict();
         const failure = writeFailure(error);
         if (failure.code !== "WRITE_CONFLICT" || attempt > 0) {
           throw failure;
@@ -432,7 +426,21 @@ export class Backend {
         // Refresh revisions and permissions, then reapply the change to the same item.
         await this.syncVault();
         view = selectItem(await this.loadItems(userId, false, [id]), change.ref);
+        if (rotation?.replayed(view)) {
+          return { ...metadata(view), request_id: change.requestId, replayed: true };
+        }
+        continue;
       }
+      if (!updated?.id) {
+        throw rotation
+          ? RotationRequest.unconfirmed()
+          : writeFailure(new Error("No item was returned"));
+      }
+      rotation?.confirm();
+      return {
+        ...metadata(updated),
+        ...(rotation ? { request_id: change.requestId, replayed: false } : {}),
+      };
     }
   }
 

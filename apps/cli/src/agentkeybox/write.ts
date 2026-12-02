@@ -198,6 +198,9 @@ export function parseFieldChange(args: Record<string, string>): FieldChange {
   if (generate && field !== "password" && field !== "private_key") {
     throw invalid("Only the password and private_key fields can be generated.");
   }
+  if (field === "private_key" && args.length !== undefined) {
+    throw invalid("Length is for passwords.");
+  }
   if (generate === (args.value !== undefined)) {
     throw invalid("Provide the value on standard input, or ask for a generated password.");
   }
@@ -383,6 +386,48 @@ export function applyField(view: CipherView, field: string, value: string) {
   ];
 }
 
+const STALE_CIPHER_MESSAGE = /^The client copy of this cipher is out of date\./i;
+
+/** A keyed rotation may retry only after an explicit conflict response. */
+export function isConfirmedWriteConflict(error: unknown): boolean {
+  const shape = (error ?? {}) as {
+    statusCode?: unknown;
+    name?: unknown;
+    variant?: unknown;
+    message?: unknown;
+  };
+  if (shape.statusCode === 409) {
+    return true;
+  }
+  if (typeof shape.message !== "string") {
+    return false;
+  }
+  if (shape.statusCode === 400) {
+    return STALE_CIPHER_MESSAGE.test(shape.message);
+  }
+  if (shape.name !== "EditCipherError" || shape.variant !== "Api") {
+    return false;
+  }
+  // The WASM SDK embeds the HTTP response in the tagged API error's display string.
+  const response =
+    /^(?:[^:\r\n]+: )?error in response: status code (400|409)(?: [^:\r\n]+)?: ([\s\S]*)$/.exec(
+      shape.message,
+    );
+  if (response?.[1] === "409") {
+    return true;
+  }
+  if (!response) {
+    return false;
+  }
+  try {
+    const body = JSON.parse(response[2]) as { Message?: unknown; message?: unknown } | null;
+    const message = body?.Message ?? body?.message;
+    return typeof message === "string" && STALE_CIPHER_MESSAGE.test(message);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Map a failed write to a fixed message. The upstream error is only inspected, never returned:
  * it can carry the server's response.
@@ -393,9 +438,9 @@ export function writeFailure(error: unknown): AkbError {
   }
   // The upstream API client throws an ErrorResponse, which is not an Error: it carries a
   // message and a status. Reading `message` is what lets a conflict be told from a failure.
-  const shape = (error ?? {}) as { message?: unknown; statusCode?: unknown };
+  const shape = (error ?? {}) as { message?: unknown };
   const text = typeof shape.message === "string" ? shape.message : "";
-  if (shape.statusCode === 409 || /out of date|conflict/i.test(text)) {
+  if (isConfirmedWriteConflict(error) || /out of date|conflict/i.test(text)) {
     return new AkbError("WRITE_CONFLICT", "The item changed elsewhere; run the command again.", 8);
   }
   return new AkbError("WRITE_FAILED", "The vault did not accept the change.", 8);
