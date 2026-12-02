@@ -38,6 +38,7 @@ export interface NewLogin {
 }
 
 export interface FieldChange {
+  requestId?: string;
   ref: string;
   field: string;
   /** Present when the caller supplied the value. Otherwise the vault generates a password. */
@@ -185,6 +186,15 @@ export function parseFieldChange(args: Record<string, string>): FieldChange {
     throw new AkbError("RESERVED_FIELD", "This field is managed by AgentKeybox.", 2);
   }
   const generate = args.generate === "1";
+  const requestId = args.request_id;
+  if (
+    requestId !== undefined &&
+    (!generate || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(requestId))
+  ) {
+    throw invalid(
+      "Use a request ID of 1 to 128 letters, digits, dots, dashes or underscores with a generated rotation.",
+    );
+  }
   if (generate && field !== "password" && field !== "private_key") {
     throw invalid("Only the password and private_key fields can be generated.");
   }
@@ -209,6 +219,7 @@ export function parseFieldChange(args: Record<string, string>): FieldChange {
     ref: args.ref,
     field,
     value: args.value,
+    ...(requestId === undefined ? {} : { requestId }),
     generate,
     length: parseLength(args.length),
   };

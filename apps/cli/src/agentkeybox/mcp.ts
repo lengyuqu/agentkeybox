@@ -3,6 +3,7 @@ import { Writable } from "node:stream";
 
 import {
   AkbError,
+  bindingFailure,
   CREDENTIAL_PURPOSES,
   parsePurpose,
   parseSecretSpecsPayload,
@@ -92,10 +93,22 @@ function text(input: Json, key: string, required = false): string | undefined {
 /** Enforce the same allowed keys advertised by tools/list, including env entries.
  * Error messages may name schema keys, never untrusted input or its values.
  */
-function validateKeys(input: unknown, schema: Json): void {
+function validateKeys(input: unknown, schema: Json, property?: string): void {
   if (schema.type === "array" && Array.isArray(input) && schema.items) {
-    for (const item of input) {
-      validateKeys(item, schema.items as Json);
+    for (const [index, item] of input.entries()) {
+      try {
+        validateKeys(item, schema.items as Json);
+      } catch (error) {
+        if (property !== "env" || !(error instanceof AkbError)) {
+          throw error;
+        }
+        throw new AkbError(
+          error.code,
+          error.message,
+          error.exitCode,
+          bindingFailure(index, item?.name),
+        );
+      }
     }
   } else if (schema.type === "object") {
     const properties = schema.properties as Json;
@@ -111,7 +124,7 @@ function validateKeys(input: unknown, schema: Json): void {
       );
     }
     for (const [key, value] of Object.entries(input)) {
-      validateKeys(value, properties[key] as Json);
+      validateKeys(value, properties[key] as Json, key);
     }
   }
 }
@@ -135,31 +148,56 @@ function whole(input: Json, key: string): string | undefined {
   return String(value);
 }
 
-/** A sink that keeps the start of the output and counts what it had to drop. */
+/** Keep redacted bytes in owned, bounded storage. The suffix is a circular buffer. */
 function capture() {
-  // Own one bounded allocation: slices would retain arbitrarily large source buffers,
-  // and even empty slices would accumulate after the limit was reached.
-  const output = Buffer.alloc(MAX_OUTPUT_BYTES);
-  let kept = 0;
-  let dropped = 0;
+  const head = Buffer.alloc(MAX_OUTPUT_BYTES / 4);
+  const tail = Buffer.alloc(MAX_OUTPUT_BYTES - head.length);
+  let total = 0;
+  let next = 0;
   const sink = new Writable({
     write(chunk: Buffer, _encoding, done) {
-      const take = Math.min(MAX_OUTPUT_BYTES - kept, chunk.length);
-      if (take > 0) {
-        chunk.copy(output, kept, 0, take);
-        kept += take;
+      const prefix = Math.min(chunk.length, Math.max(0, head.length - total));
+      if (prefix) {
+        chunk.copy(head, total, 0, prefix);
       }
-      dropped += chunk.length - take;
+      total += chunk.length;
+      const remaining = chunk.length - prefix;
+      if (remaining >= tail.length) {
+        chunk.copy(tail, 0, chunk.length - tail.length);
+        next = 0;
+      } else if (remaining > 0) {
+        const first = Math.min(remaining, tail.length - next);
+        chunk.copy(tail, next, prefix, prefix + first);
+        if (first < remaining) {
+          chunk.copy(tail, 0, prefix + first);
+        }
+        next = (next + remaining) % tail.length;
+      }
       done();
     },
   });
   return {
     sink,
-    result: () => ({
-      // The redactor passes bytes through unchanged, so this is the command's own text.
-      text: output.toString("utf8", 0, kept),
-      dropped,
-    }),
+    result: () => {
+      if (total <= MAX_OUTPUT_BYTES) {
+        return { text: Buffer.concat([head, tail], total).toString("utf8"), dropped: 0 };
+      }
+      const orderedTail = Buffer.concat([tail.subarray(next), tail.subarray(0, next)]);
+      const gap = "\n[... omitted ...]\n";
+      let end = head.length - Buffer.byteLength(gap);
+      let start = 0;
+      // Keep UTF-8 characters at both edges of the omission intact.
+      while (end > 0 && (head[end] & 0xc0) === 0x80) {
+        end--;
+      }
+      while (start < orderedTail.length && (orderedTail[start] & 0xc0) === 0x80) {
+        start++;
+      }
+      return {
+        text: head.toString("utf8", 0, end) + gap + orderedTail.toString("utf8", start),
+        dropped: total - end - (orderedTail.length - start),
+      };
+    },
   };
 }
 
@@ -329,7 +367,11 @@ const TOOLS: Tool[] = [
         stdout: stdout.text,
         stderr: stderr.text,
         ...(stdout.dropped + stderr.dropped > 0
-          ? { truncated: `Output was cut after ${MAX_OUTPUT_BYTES} bytes per stream.` }
+          ? {
+              truncated: "Output was cut in the middle.",
+              stdout_dropped_bytes: stdout.dropped,
+              stderr_dropped_bytes: stderr.dropped,
+            }
           : {}),
       };
     },
@@ -536,12 +578,17 @@ const TOOLS: Tool[] = [
   {
     name: "akb_rotate",
     description:
-      "Replace a login's password, or an SSH key item's key pair (field: private_key), with a newly generated one. The new value is stored without being shown.",
+      "Replace a login's password, or an SSH key item's key pair (field: private_key), with a newly generated one. Supply a new request_id for each intended rotation and reuse it on retries in the same profile. A replay confirms the previous write.",
     write: true,
     inputSchema: {
       type: "object",
       properties: {
         ref: REF,
+        request_id: {
+          type: "string",
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+          description: "Stable non-secret ID for retries of this rotation.",
+        },
         field: {
           type: "string",
           enum: ["password", "private_key"],
@@ -560,7 +607,9 @@ const TOOLS: Tool[] = [
       if (field === "private_key" && length !== undefined) {
         throw invalid("Length is for passwords.");
       }
+      const requestId = text(input, "request_id");
       return deps.perform("set", {
+        ...(requestId === undefined ? {} : { request_id: requestId }),
         ref: text(input, "ref", true) as string,
         field,
         generate: "1",
@@ -608,6 +657,7 @@ function toolFailure(error: unknown) {
         type: "text",
         text: JSON.stringify({
           code: known ? error.code : "INTERNAL_ERROR",
+          ...(known ? error.binding : undefined),
           message: known ? error.message : "Operation failed; no upstream payload was logged.",
         }),
       },

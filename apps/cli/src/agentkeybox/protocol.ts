@@ -1,11 +1,18 @@
 import { CipherRepromptType } from "@bitwarden/common/vault/enums/cipher-reprompt-type";
 import { CipherType } from "@bitwarden/common/vault/enums/cipher-type";
 
+interface BindingFailure {
+  env_index: number;
+  env_name?: string;
+  started: false;
+}
+
 export class AkbError extends Error {
   constructor(
     readonly code: string,
     message: string,
     readonly exitCode = 1,
+    readonly binding?: BindingFailure,
   ) {
     super(message);
   }
@@ -20,7 +27,7 @@ export interface Reply {
   schema_version: 1;
   ok: boolean;
   data?: unknown;
-  error?: { code: string; message: string; exit_code: number };
+  error?: { code: string; message: string; exit_code: number } & Partial<BindingFailure>;
 }
 
 export function failure(error: unknown): Reply {
@@ -32,6 +39,7 @@ export function failure(error: unknown): Reply {
       code: known ? error.code : "INTERNAL_ERROR",
       message: known ? error.message : "Operation failed; no upstream payload was logged.",
       exit_code: known ? error.exitCode : 1,
+      ...(known ? error.binding : undefined),
     },
   };
 }
@@ -243,6 +251,14 @@ export interface SecretSpec {
 }
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+export function bindingFailure(env_index: number, name: unknown): BindingFailure {
+  return {
+    env_index,
+    ...(typeof name === "string" && ENV_NAME.test(name) ? { env_name: name } : {}),
+    started: false,
+  };
+}
+
 const SECRET_FIELD = /^(password|username|notes|private_key|public_key|totp|custom:.+)$/;
 
 /**
@@ -250,7 +266,7 @@ const SECRET_FIELD = /^(password|username|notes|private_key|public_key|totp|cust
  * treated as the field only when it is a valid field name, so references containing `#`
  * keep working. Error text never repeats the input.
  */
-export function parseSecretSpec(spec: string): SecretSpec {
+export function parseSecretSpec(spec: string, index = 0): SecretSpec {
   const eq = spec.indexOf("=");
   const name = eq > 0 ? spec.slice(0, eq) : "";
   let ref = eq > 0 ? spec.slice(eq + 1) : "";
@@ -259,6 +275,7 @@ export function parseSecretSpec(spec: string): SecretSpec {
       "INVALID_SECRET_SPEC",
       "Use NAME=ref:<name>[#field] or NAME=id:<uuid>[#field].",
       2,
+      bindingFailure(index, name),
     );
   }
   let field = "password";
@@ -274,14 +291,27 @@ function validateSecretSpecs(specs: SecretSpec[]): SecretSpec[] {
   if (specs.length === 0) {
     throw new AkbError("INPUT_REQUIRED", "Specify at least one --env NAME=<ref>.", 2);
   }
-  if (
-    specs.some((spec) => !ENV_NAME.test(spec.name) || !spec.ref || !SECRET_FIELD.test(spec.field))
-  ) {
-    throw new AkbError("INVALID_SECRET_SPEC", "Invalid secret specification.", 2);
-  }
-  // Windows environment names are case-insensitive, so compare them that way everywhere.
-  if (new Set(specs.map((spec) => spec.name.toUpperCase())).size !== specs.length) {
-    throw new AkbError("INVALID_SECRET_SPEC", "Each environment variable may be set once.", 2);
+  const names = new Set<string>();
+  for (const [index, spec] of specs.entries()) {
+    if (!ENV_NAME.test(spec.name) || !spec.ref || !SECRET_FIELD.test(spec.field)) {
+      throw new AkbError(
+        "INVALID_SECRET_SPEC",
+        "Invalid secret specification.",
+        2,
+        bindingFailure(index, spec.name),
+      );
+    }
+    // Windows environment names are case-insensitive. Use the same rule everywhere.
+    const name = spec.name.toUpperCase();
+    if (names.has(name)) {
+      throw new AkbError(
+        "INVALID_SECRET_SPEC",
+        "Each environment variable may be set once.",
+        2,
+        bindingFailure(index, spec.name),
+      );
+    }
+    names.add(name);
   }
   return specs;
 }
@@ -298,23 +328,25 @@ export function parseSecretSpecsPayload(payload: string | undefined): SecretSpec
   } catch {
     value = undefined;
   }
-  if (
-    !Array.isArray(value) ||
-    value.length > 64 ||
-    value.some(
-      (spec) =>
-        !spec ||
-        typeof spec !== "object" ||
-        typeof spec.name !== "string" ||
-        typeof spec.ref !== "string" ||
-        typeof spec.field !== "string",
-    )
-  ) {
+  if (!Array.isArray(value) || value.length > 64) {
     throw new AkbError("INVALID_REQUEST", "Invalid secret specifications.", 2);
   }
-  // Rebuild each spec so unexpected extra properties never travel any further.
   return validateSecretSpecs(
-    value.map((spec: SecretSpec) => ({ name: spec.name, ref: spec.ref, field: spec.field })),
+    value.map((spec, index) => {
+      if (
+        typeof spec?.name !== "string" ||
+        typeof spec.ref !== "string" ||
+        typeof spec.field !== "string"
+      ) {
+        throw new AkbError(
+          "INVALID_REQUEST",
+          "Invalid secret specifications.",
+          2,
+          bindingFailure(index, spec?.name),
+        );
+      }
+      return { name: spec.name, ref: spec.ref, field: spec.field };
+    }),
   );
 }
 
@@ -366,9 +398,17 @@ export async function resolveSecrets(
   minTotpSeconds = 3,
 ): Promise<Record<string, string>> {
   const values: Record<string, string> = {};
-  for (const spec of specs) {
-    const item = selectItem(items, spec.ref);
-    values[spec.name] = (await credentialValue(item, spec.field, totp, minTotpSeconds)).value;
+  for (const [index, spec] of specs.entries()) {
+    try {
+      const item = selectItem(items, spec.ref);
+      values[spec.name] = (await credentialValue(item, spec.field, totp, minTotpSeconds)).value;
+    } catch (error) {
+      const safe =
+        error instanceof AkbError
+          ? error
+          : new AkbError("INTERNAL_ERROR", "Credential resolution failed.");
+      throw new AkbError(safe.code, safe.message, safe.exitCode, bindingFailure(index, spec.name));
+    }
   }
   return values;
 }

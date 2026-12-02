@@ -61,6 +61,7 @@ import {
   VAULT_ACCESS,
   VAULT_WRITES,
 } from "./protocol";
+import { RotationRequest } from "./rotation";
 import { requireActiveScreen, screenState } from "./screen";
 import type { SessionState } from "./session-state";
 import { sessionStore, sessionStoreIsWeak } from "./session-store";
@@ -367,6 +368,25 @@ export class Backend {
     if (change.field === "totp" && !(await this.totp((change.value ?? "").trim(), 0))) {
       throw new AkbError("INVALID_TOTP", "The one-time code seed is not valid.", 2);
     }
+    let view = selectItem(items, change.ref);
+    const id = view.id;
+    let rotation: RotationRequest | undefined;
+    if (change.requestId !== undefined) {
+      assertEditable(view);
+      const env = await firstValueFrom(this.services.environmentService.environment$);
+      rotation = new RotationRequest(
+        this.profileDir,
+        change.requestId,
+        env.getUrls().base ?? "",
+        userId,
+        id,
+        change.field,
+        change.length,
+      );
+      if (rotation.replayed(view)) {
+        return { ...metadata(view), request_id: change.requestId, replayed: true };
+      }
+    }
     // Made once, so a retry after a conflict stores the same value.
     let value: string | undefined;
     let sshMaterial: SshKeyMaterial | undefined;
@@ -379,21 +399,32 @@ export class Backend {
         ? await this.generatePassword(change.length)
         : (change.value as string);
     }
-    let view = selectItem(items, change.ref);
-    const id = view.id;
     for (let attempt = 0; ; attempt++) {
       if (sshMaterial) {
         applySshKey(view, sshMaterial);
       } else {
         applyField(view, change.field, value as string);
       }
+      if (rotation) {
+        rotation.stamp(view);
+        rotation.reserve();
+      }
       try {
         const updated = await this.services.cipherService.updateWithServer(view, userId);
         if (!updated?.id) {
           throw new Error("No item was returned");
         }
-        return metadata(updated);
+        rotation?.confirm();
+        return {
+          ...metadata(updated),
+          ...(rotation ? { request_id: change.requestId, replayed: false } : {}),
+        };
       } catch (error) {
+        // Only a fresh sync can establish what happened to a keyed PUT. Never
+        // infer permission to send it again from an upstream error message.
+        if (rotation) {
+          throw RotationRequest.unconfirmed();
+        }
         const failure = writeFailure(error);
         if (failure.code !== "WRITE_CONFLICT" || attempt > 0) {
           throw failure;

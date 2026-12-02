@@ -30,7 +30,15 @@ function print(reply: Reply, raw = false) {
   } else if (program.opts().json || reply.ok) {
     process.stdout.write(JSON.stringify(reply) + "\n");
   } else {
-    process.stderr.write(`${reply.error.code}: ${reply.error.message}\n`);
+    const binding =
+      reply.error.env_index === undefined
+        ? ""
+        : " (env[" +
+          reply.error.env_index +
+          "]" +
+          (reply.error.env_name ? " " + reply.error.env_name : "") +
+          ")";
+    process.stderr.write(`${reply.error.code}${binding}: ${reply.error.message}\n`);
   }
 }
 
@@ -354,6 +362,7 @@ item
   )
   .option("--stdin", "Read the new value from standard input")
   .option("--generate", "Generate a new value (password or private_key field only)")
+  .option("--request-id <id>", "Use the same ID for retries of this generated rotation")
   .option("--length <number>", "Generated password length, 8 to 128 (default 24)")
   .action(async (ref: string, options) => {
     if (options.stdin && options.generate) {
@@ -362,6 +371,7 @@ item
     await send("set", {
       ref,
       field: options.field,
+      ...(options.requestId === undefined ? {} : { request_id: options.requestId }),
       ...(options.stdin ? { value: await readValue() } : {}),
       ...(options.generate ? { generate: "1" } : {}),
       ...(options.length === undefined ? {} : { length: options.length }),

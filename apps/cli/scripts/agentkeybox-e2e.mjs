@@ -75,6 +75,7 @@ execFileSync(
 const ca = readFileSync(certPath);
 let proxy;
 let interceptVaultRequest;
+let dropVaultResponse;
 
 // Forward the CLI's HTTPS requests to the test vault. The test can pause a sync or update
 // another client's item immediately before forwarding a write.
@@ -95,6 +96,13 @@ async function startVaultProxy(base) {
         url,
         { method: request.method, headers: { ...request.headers, host: url.host }, ca },
         (result) => {
+          if (dropVaultResponse?.(request, url, result.statusCode)) {
+            // Drop the reply only after consuming the real upstream response.
+            result.on("end", () => response.destroy());
+            result.on("error", () => response.destroy());
+            result.resume();
+            return;
+          }
           response.writeHead(result.statusCode, result.headers);
           result.on("error", () => response.destroy());
           result.pipe(response);
@@ -1034,7 +1042,10 @@ try {
       command: [process.execPath, "-e", "console.log(/^\\d{6}$/.test(process.env.OTP))"],
     }),
     toolCall(6, "akb_run", {
-      env: [{ name: "TOKEN", ref: "ref:test/missing" }],
+      env: [
+        { name: "GOOD", ref: "ref:test/account" },
+        { name: "TOKEN", ref: "ref:test/missing" },
+      ],
       command: [process.execPath, "-e", "console.log('ran')"],
     }),
     toolCall(7, "akb_run", {
@@ -1112,7 +1123,13 @@ try {
   assert.equal(toolBody(listed.replies.get(10)).code, "INVALID_ARGUMENT");
   assert.equal(toolBody(listed.replies.get(5)).stdout, "true\n", "A totp value can be injected");
   assert.equal(listed.replies.get(6).result.isError, true);
-  assert.equal(toolBody(listed.replies.get(6)).code, "NOT_FOUND");
+  assert.deepEqual(toolBody(listed.replies.get(6)), {
+    code: "NOT_FOUND",
+    message: "Account not found.",
+    env_index: 1,
+    env_name: "TOKEN",
+    started: false,
+  });
   assert.ok(!listed.stdout.includes("ran"), "No command starts when a reference fails");
   const timedOut = toolBody(listed.replies.get(7));
   assert.equal(timedOut.timed_out, true);
@@ -1144,6 +1161,81 @@ try {
     await akb(["credential", "get", "ref:test/mcp", "--field", "password", "--raw"])
   ).stdout;
   assert.notEqual(mcpRotated, mcpGenerated);
+  async function verifyLostRotation(target, field, verificationField) {
+    const requestId = randomUUID();
+    const ref = "id:" + target;
+    const rotate = { ref, field, request_id: requestId };
+    const targetPath = "/api/ciphers/" + target;
+    const readEncryptedField = async () => {
+      const res = await fixtureFetch(base + targetPath, {
+        headers: { Authorization: "Bearer " + token },
+      });
+      assert.ok(res.ok);
+      const cipher = await res.json();
+      const encrypted = field === "password" ? cipher.login.password : cipher.sshKey.privateKey;
+      assert.equal(typeof encrypted, "string");
+      return encrypted;
+    };
+    const readValue = async () =>
+      (await akb(["credential", "get", ref, "--field", verificationField, "--raw"])).stdout;
+    const before = await readValue();
+    const oldCiphertext = await readEncryptedField();
+    let puts = 0;
+    let droppedSuccesses = 0;
+    interceptVaultRequest = (req, _res, url) => {
+      if (req.method === "PUT" && url.pathname === targetPath) puts++;
+      return false;
+    };
+    dropVaultResponse = (req, url, status) => {
+      if (req.method !== "PUT" || url.pathname !== targetPath || status < 200 || status >= 300)
+        return false;
+      droppedSuccesses++;
+      return true;
+    };
+    try {
+      const lost = await mcp([initialize, toolCall(1, "akb_rotate", rotate)]);
+      assert.equal(
+        droppedSuccesses,
+        1,
+        "Vaultwarden accepted the PUT before AKB lost its response",
+      );
+      assert.equal(toolBody(lost.replies.get(1)).code, "ROTATION_UNCONFIRMED");
+      dropVaultResponse = undefined;
+      const committed = await readEncryptedField();
+      const afterLoss = await readValue();
+      assert.ok(
+        committed !== oldCiphertext && afterLoss !== before,
+        "The first PUT changed the credential",
+      );
+
+      // mcp() launches a fresh process. The CLI then checks the completed receipt again.
+      const retry = await mcp([initialize, toolCall(1, "akb_rotate", rotate)]);
+      assert.equal(toolBody(retry.replies.get(1)).replayed, true);
+      const again = await akb([
+        "item",
+        "set",
+        ref,
+        "--field",
+        field,
+        "--generate",
+        "--request-id",
+        requestId,
+        "--json",
+      ]);
+      assert.equal(again.json.data.replayed, true);
+      assert.equal(puts, 1, "Neither replay sent another PUT");
+      assert.ok((await readEncryptedField()) === committed && (await readValue()) === afterLoss);
+      pass(
+        field + " rotation after lost 2xx: one accepted PUT, fresh MCP and CLI replays verified",
+      );
+    } finally {
+      interceptVaultRequest = undefined;
+      dropVaultResponse = undefined;
+    }
+  }
+  await verifyLostRotation(toolBody(written.replies.get(1)).id, "password", "password");
+  await verifyLostRotation(sshGen.json.data.id, "private_key", "public_key");
+
   const removedByMcp = await mcp([initialize, toolCall(1, "akb_delete", { ref: "ref:test/mcp" })]);
   assert.equal(toolBody(removedByMcp.replies.get(1)).deleted, true);
   await akb(["credential", "get", "ref:test/mcp", "--field", "password", "--json"], undefined, 5);
@@ -1880,6 +1972,7 @@ try {
     "audit.log",
     "bw",
     "pending-passkey.json",
+    "rotation-requests",
     "session-policy.json",
     "session-state.json",
     "session-store.json",

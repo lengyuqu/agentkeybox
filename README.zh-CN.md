@@ -122,6 +122,8 @@ akb --profile home run \
 
 把结果中的 `selector` 直接传给下一步的 `ref`。用 `injectable_fields` 选择可注入字段，用 `operations` 确认能否签署 passkey 挑战。`akb_find` 默认每页 50 条，最多 100 条。用相同筛选条件将 `next_cursor` 作为 `cursor` 继续查询。运行仓库命令可指定绝对路径 `cwd`。重试有副作用的命令前，先检查 `started`、`timed_out` 和 `child_exit_code`。网站拒绝 passkey 注册时，把创建结果中的 `registration_id` 传给 `akb_passkey_discard`。
 
+需要可重试的轮换时，给 `akb_rotate` 传一个新的非秘密 `request_id`。CLI 对应 `akb item set <ref> --field password --generate --request-id <id>`。重试时沿用同一 profile、ID 和参数。`replayed: true` 表示已确认原写入。`ROTATION_UNCONFIRMED` 表示结果待核实，用原 ID 重试只会检查确认记录。请保留 profile 中的 `rotation-requests` 目录以识别历史请求。
+
 ## 安全模型与限制
 
 AgentKeybox 的设计目标：

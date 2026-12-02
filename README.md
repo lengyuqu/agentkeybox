@@ -122,6 +122,8 @@ Use `recursive: true` with a folder to search its subfolders. `akb_set_purpose` 
 
 Use the returned `selector` directly as `ref`. Choose an `akb_run` field from `injectable_fields` or use the passkey tool listed in `operations`. `akb_find` returns 50 items per page by default (maximum 100). Pass `next_cursor` back as `cursor` with the same filters. For repository commands, supply an absolute `cwd`. Check `started`, `timed_out` and `child_exit_code` before retrying a command with side effects. To undo a rejected passkey registration, pass its `registration_id` to `akb_passkey_discard`.
 
+For a generated rotation, choose a new non-secret `request_id` and pass it to `akb_rotate`, or use `akb item set <ref> --field password --generate --request-id <id>`. Retry in the same profile with the same ID and arguments. `replayed: true` confirms the earlier write. `ROTATION_UNCONFIRMED` means AKB could not verify the result and a replay will only check for confirmation. Keep the profile's `rotation-requests` receipts for historical retries.
+
 ## Security model & limitations
 
 What AgentKeybox is designed to do:

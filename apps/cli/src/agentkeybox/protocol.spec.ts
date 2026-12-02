@@ -1,4 +1,11 @@
-import { credential, failure, metadata, selectItem } from "./protocol";
+import {
+  credential,
+  failure,
+  metadata,
+  parseSecretSpecs,
+  resolveSecrets,
+  selectItem,
+} from "./protocol";
 
 describe("AgentKeybox credential boundary", () => {
   const item = {
@@ -68,5 +75,43 @@ describe("AgentKeybox credential boundary", () => {
     expect(() =>
       credential({ ...item, fields: [{ name: "x", value: "100", type: 3 }] }, "custom:x"),
     ).toThrow("Linked fields");
+  });
+});
+
+describe("binding failure diagnostics", () => {
+  const value = "fixture-sensitive";
+  const items = [{ id: "ok", login: { password: value } }];
+  it.each([0, 1, 2])("identifies only failing binding %i", async (index) => {
+    const specs = ["A", "B", "C"].map((name, i) => ({
+      name,
+      ref: i === index ? "id:missing" : "id:ok",
+      field: "password",
+    }));
+    const reply = await resolveSecrets(items, specs).then(() => {
+      throw new Error("expected failure");
+    }, failure);
+    expect(reply.error).toEqual({
+      code: "NOT_FOUND",
+      message: "Account not found.",
+      exit_code: 5,
+      env_index: index,
+      env_name: specs[index].name,
+      started: false,
+    });
+    expect(JSON.stringify(reply)).not.toContain(value);
+  });
+  it("omits an invalid variable name and identifies a duplicate before resolving", () => {
+    for (const [bad, expected] of [
+      ["not safe=ref:x", undefined],
+      ["a=id:y", "a"],
+    ]) {
+      try {
+        parseSecretSpecs(["A=id:x", bad as string]);
+        throw new Error("expected binding failure");
+      } catch (error) {
+        expect(failure(error).error).toMatchObject({ env_index: 1, started: false });
+        expect(failure(error).error?.env_name).toBe(expected);
+      }
+    }
   });
 });

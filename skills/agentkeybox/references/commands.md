@@ -1,6 +1,6 @@
 # akb 命令完整参考
 
-基于实际 CLI `--help` 输出。所有命令均从仓库根目录执行；`akb` 代表 `./akb`（bash）或 `node apps/cli/build-akb/akb.js`（PowerShell / 通用）。全局选项：`--profile <name>`（默认 `default`）、`--json`、`--no-input`。
+基于实际 CLI `--help` 输出。`akb` 表示按技能入口指引选定的可执行文件。全局选项：`--profile <name>`（默认 `default`）、`--json`、`--no-input`。
 
 ## 顶层命令
 
@@ -123,7 +123,7 @@
 `akb mcp [--read-only]` — stdio 服务。工具包括 `akb_status`、`akb_find`、`akb_show`、`akb_folders`、`akb_run`、`akb_passkey_assert`、`akb_passkey_create`、`akb_passkey_discard`、`akb_create`、`akb_folder_create`、`akb_move`、`akb_set_purpose`、`akb_rotate`、`akb_restore` 和 `akb_delete`。
 
 - 工具遇到未知参数会在执行前返回 `INVALID_ARGUMENT`。
-- `akb_run` 是非 shell、无 stdin、`command` 与参数分开给；默认 120s 超时，最长 600s，超时退出码 124；每路输出最多 64 KiB。可传绝对路径 `cwd`。重试前检查 `started`、`timed_out` 和 `child_exit_code`。
+- `akb_run` 是非 shell、无 stdin、`command` 与参数分开给；默认 120s 超时，最长 600s，超时退出码 124；每路输出最多保留 64 KiB。截断时保留首尾并报告 `stdout_dropped_bytes`、`stderr_dropped_bytes`。可传绝对路径 `cwd`。重试前检查 `started`、`timed_out` 和 `child_exit_code`。
 - `akb_find` 和 `akb_create` 可传 `folder`。在 `akb_find` 中，`folder: null` 只查找未分配文件夹的条目。`akb_folder_create` 接收 `name`，`akb_move` 接收 `refs` 数组及 `folder`。移动时用 `folder: null` 解除归属。
 - `akb_find` 可组合文件夹名、`recursive: true` 和 `purpose`。`akb_set_purpose` 接收条目 `ref` 和 `purpose`，用 `purpose: null` 清除用途标签。
 

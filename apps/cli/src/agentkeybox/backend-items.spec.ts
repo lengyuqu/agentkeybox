@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { BehaviorSubject, of } from "rxjs";
 
 import { AuthenticationStatus } from "@bitwarden/common/auth/enums/authentication-status";
@@ -49,6 +53,10 @@ function fixture(
       updateWithServer: update,
       createWithServer: create,
       moveManyWithServer: move,
+    },
+    environmentService: { environment$: of({ getUrls: () => ({ base: "https://fixture.test" }) }) },
+    passwordGenerationService: {
+      generatePassword: jest.fn().mockResolvedValue("fixture-generated"),
     },
     keyService: { userKey$: () => of({}) },
     folderService: { folderViews$: () => of(folders), encrypt: jest.fn(async (view) => view) },
@@ -159,6 +167,35 @@ it("does not switch to a different item when a reference is reused during a retr
     }),
   ).rejects.toMatchObject({ code: "NOT_FOUND" });
   expect(update).toHaveBeenCalledTimes(1);
+});
+
+it("does not resend an unconfirmed rotation or reuse its ID for different inputs", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "akb-rotation-"));
+  const login = (id: string) =>
+    Object.assign(item(id), { type: 1, login: { password: "fixture-before" } });
+  const args = { ref: "id:a", field: "password", generate: "1", request_id: "test-request" };
+  try {
+    const first = fixture({ a: login("a") });
+    first.backend.setUnlockHook(dir, undefined);
+    first.update.mockRejectedValueOnce(new Error("connection closed"));
+    await expect(first.backend.dispatch({ operation: "set", args })).rejects.toMatchObject({
+      code: "ROTATION_UNCONFIRMED",
+    });
+    expect(first.update).toHaveBeenCalledTimes(1);
+    const fresh = fixture({ a: login("a"), b: login("b") });
+    fresh.backend.setUnlockHook(dir, undefined);
+    await expect(fresh.backend.dispatch({ operation: "set", args })).rejects.toMatchObject({
+      code: "ROTATION_UNCONFIRMED",
+    });
+    for (const different of [{ ref: "id:b" }, { length: "40" }, { field: "private_key" }]) {
+      await expect(
+        fresh.backend.dispatch({ operation: "set", args: { ...args, ...different } }),
+      ).rejects.toMatchObject({ code: "REQUEST_ID_CONFLICT" });
+    }
+    expect(fresh.update).not.toHaveBeenCalled();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 it("stops a request canceled by its deadline before decrypting a synced item", async () => {

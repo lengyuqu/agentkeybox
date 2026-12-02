@@ -126,6 +126,17 @@ describe("parseFieldChange", () => {
     }
   });
 
+  it("binds request IDs only to generated rotations", () => {
+    const rotation = { ref: "id:x", field: "private_key", generate: "1", request_id: "job-7.ssh" };
+    expect(parseFieldChange(rotation).requestId).toBe("job-7.ssh");
+    for (const request_id of ["", "../no", "a".repeat(129)]) {
+      expect(() => parseFieldChange({ ...rotation, request_id })).toThrow("request ID");
+    }
+    expect(() =>
+      parseFieldChange({ ref: "id:x", field: "notes", value: "note", request_id: "test" }),
+    ).toThrow("request ID");
+  });
+
   it("keeps AgentKeybox's own fields out of reach", () => {
     expect(() =>
       parseFieldChange({ ref: "ref:x", field: "custom:agentkeybox.ref", value: "v" }),

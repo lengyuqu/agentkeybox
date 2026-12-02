@@ -280,7 +280,10 @@ printf '%s' api-token | ./akb --profile home item set "id:<条目ID>" --field pu
 
 - 不提供读取密码、TOTP 或任何字段值的工具。需要验证码时，用 `akb_run` 的 `field: "totp"` 把它注入命令。
 - 写入工具不接受值：调用参数本身就在对话里，把密码放进去等于泄露。工具遇到未知参数会在执行前返回 `INVALID_ARGUMENT`。需要写入指定值时，用命令行的标准输入方式。
-- `akb_run` 的 `command` 分别传入程序和参数，以无标准输入的方式直接执行程序。可用绝对路径 `cwd` 选择工作目录。`started` 表示子进程是否启动，`child_exit_code` 是子进程实际返回的数值，无退出码时为 `null`。子进程自行退出 124 时 `timed_out` 为 `false`。`timeout_seconds` 覆盖排队、获取 profile 锁、在线同步、凭据解析和命令执行。默认 120 秒，最长 600 秒，超时返回 `timed_out: true` 和 `exit_code: 124`。对于已启动的命令，POSIX 会先向进程组发送 TERM，宽限 2 秒后发送 KILL，Windows 使用系统 `taskkill /T /F` 终止进程树。终止后最多再等待 2 秒排空输出。主动脱离进程组的后代不在 POSIX 终止保证内。每路输出最多保留 64 KiB，超出时标明截断。
+- 每次计划轮换时生成新的非秘密 `request_id`（例如 UUID），传给 `akb_rotate`，或在 CLI 使用 `item set <ref> --field password --generate --request-id <id>`。SSH 密钥用 `--field private_key`。重试时沿用同一 profile、请求 ID 和参数。请求 ID 绑定服务器、账号、条目 ID、字段和生成长度。成功重试返回 `replayed: true`，确认该请求已提交；条目之后仍可发生新的轮换。
+- AKB 在 profile 的 `rotation-requests` 目录持久保存请求摘要和状态，并在同一次保险库更新中写入保留字段 `agentkeybox.rotation`。请保留这些本地记录以识别历史请求。`ROTATION_UNCONFIRMED` 表示结果待核实，用原 ID 重试会先同步并检查凭据条目上的标记。缺少确认依据时不会再次提交。请求 ID 可选，省略时每次调用都是独立的轮换。
+- macOS 与临时 Vaultwarden 的故障注入覆盖密码和 SSH 密钥。测试代理收到真实服务器的成功响应后，主动关闭到 AKB 的连接。每种凭据都经过新 MCP 进程及 CLI 各一次重试，代理各只观察到一次条目 `PUT`。重试前后，服务端对应字段的密文相同；密码值或 SSH 公钥也相同。见[端到端测试](apps/cli/scripts/agentkeybox-e2e.mjs)。
+- `akb_run` 的 `command` 分别传入程序和参数，以无标准输入的方式直接执行程序。可用绝对路径 `cwd` 选择工作目录。`started` 表示子进程是否启动，`child_exit_code` 是子进程实际返回的数值，无退出码时为 `null`。子进程自行退出 124 时 `timed_out` 为 `false`。`timeout_seconds` 覆盖排队、获取 profile 锁、在线同步、凭据解析和命令执行。默认 120 秒，最长 600 秒，超时返回 `timed_out: true` 和 `exit_code: 124`。对于已启动的命令，POSIX 会先向进程组发送 TERM，宽限 2 秒后发送 KILL，Windows 使用系统 `taskkill /T /F` 终止进程树。终止后最多再等待 2 秒排空输出。主动脱离进程组的后代不在 POSIX 终止保证内。每路脱敏后的输出最多保留 64 KiB。超出预算时保留开头和末尾（约 16 KiB 和 48 KiB），在缺口处插入省略标记，用 `stdout_dropped_bytes` 和 `stderr_dropped_bytes` 分别报告省略的原始字节数。某个凭据绑定失败时，`env_index` 从 0 开始，`env_name` 指明有效的变量名，`started: false` 表示子进程尚未启动。
 - `--read-only` 只提供 `akb_status`、`akb_find`、`akb_show`、`akb_folders`、`akb_run`、`akb_passkey_assert`。
 - 保险库操作在 MCP 进程内串行，避免并发修改进程环境中的会话密钥。凭据解析结束后，子命令可并行执行。
 

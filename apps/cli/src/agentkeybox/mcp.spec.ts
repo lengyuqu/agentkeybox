@@ -2,6 +2,7 @@ import { PassThrough, Writable } from "node:stream";
 
 import { handleMessage, McpDeps, serveMcp, toolNames } from "./mcp";
 import { AkbError } from "./protocol";
+import { runWithSecrets } from "./run";
 
 const SECRET = "s3cr3t-value-123";
 
@@ -379,6 +380,25 @@ describe("akb_run", () => {
     );
   });
 
+  it("identifies a misspelled field in a later env entry before dispatch", async () => {
+    const d = deps();
+    const r = await result(d, "akb_run", {
+      command: ["fixture"],
+      env: [
+        { name: "FIRST", ref: "id:one" },
+        { name: "SECOND", ref: "id:two", feild: SECRET },
+      ],
+    });
+    expect(r.body).toMatchObject({
+      code: "INVALID_ARGUMENT",
+      env_index: 1,
+      env_name: "SECOND",
+      started: false,
+    });
+    expect(JSON.stringify(r)).not.toContain(SECRET);
+    expect(d.run).not.toHaveBeenCalled();
+  });
+
   it("reports a timeout, and cuts very long output", async () => {
     const d = deps({
       run: jest.fn().mockImplementation(async (_c, _s, sinks) => {
@@ -395,48 +415,65 @@ describe("akb_run", () => {
     expect(outcome.body.truncated).toContain("cut");
   });
 
-  it("owns bounded capture storage rather than retaining source Buffer backing allocations", async () => {
-    const limit = 64 * 1024;
-    // Distinct, oversized ArrayBuffers make backing-store sharing observable without GC.
-    const first = Buffer.alloc(limit - 3, "a");
-    const partial = Buffer.alloc(4 * 1024 * 1024, "b");
-    const dropped = Buffer.alloc(4 * 1024 * 1024, "c");
-    const firstCopy = jest.spyOn(first, "copy");
-    const partialCopy = jest.spyOn(partial, "copy");
-    const droppedCopy = jest.spyOn(dropped, "copy");
-    const droppedSlice = jest.spyOn(dropped, "subarray");
+  it("keeps owned head and tail bytes and counts omissions independently per stream", async () => {
+    const head = Buffer.alloc(16 * 1024, "a");
+    const bulk = Buffer.alloc(1024 * 1024, "b");
+    const tail = Buffer.alloc(20 * 1024, "z");
     const d = deps({
-      run: jest.fn().mockImplementation(async (_c, _s, sinks) => {
-        sinks.out.write(first);
-        sinks.out.write(partial);
-        for (let i = 0; i < 100; i++) {
-          sinks.out.write(dropped);
+      run: jest.fn(async (_cmd, _env, sinks) => {
+        sinks.out.write(head);
+        for (let i = 0; i < 8; i++) {
+          sinks.out.write(bulk);
         }
-        // If capture retained views, these mutations corrupt the captured prefix.
-        first.fill("x");
-        partial.fill("y");
-        return { exit_code: 0, child_exit_code: 0, started: true, timed_out: false };
+        sinks.out.write(tail);
+        sinks.err.write("diagnostic");
+        head.fill("0");
+        bulk.fill("0");
+        tail.fill("0");
+        return { exit_code: 1, child_exit_code: 1, started: true, timed_out: false };
       }),
     });
-    const outcome = await result(d, "akb_run", {
+    const { body } = await result(d, "akb_run", {
       env: [{ name: "A", ref: "ref:x" }],
-      command: ["chatty"],
+      command: ["example"],
     });
-    expect(outcome.body.stdout).toBe("a".repeat(limit - 3) + "bbb");
-    expect(outcome.body.truncated).toContain("cut");
-    expect(firstCopy).toHaveBeenCalledTimes(1);
-    expect(partialCopy).toHaveBeenCalledTimes(1);
-    const storage = partialCopy.mock.calls[0][0];
-    expect(storage).toBe(firstCopy.mock.calls[0][0]);
-    expect(storage.byteLength).toBe(limit);
-    expect(storage.buffer.byteLength).toBe(limit);
-    expect(storage.buffer).not.toBe(first.buffer);
-    expect(storage.buffer).not.toBe(partial.buffer);
-    expect(storage.buffer).not.toBe(dropped.buffer);
-    expect(partialCopy).toHaveBeenCalledWith(storage, limit - 3, 0, 3);
-    // Exhausted writes must not even create empty views that pin the original 4 MiB.
-    expect(droppedSlice).not.toHaveBeenCalled();
-    expect(droppedCopy).not.toHaveBeenCalled();
+    const gap = "\n[... omitted ...]\n";
+    const kept = 64 * 1024;
+    expect(body.stdout).toBe(
+      "a".repeat(head.length - gap.length) + gap + "b".repeat(28 * 1024) + "z".repeat(tail.length),
+    );
+    expect(body.stdout_dropped_bytes).toBe(
+      head.length + 8 * bulk.length + tail.length - (kept - gap.length),
+    );
+    expect(body.stderr).toBe("diagnostic");
+    expect(body.stderr_dropped_bytes).toBe(0);
+  });
+
+  it("keeps UTF-8 intact at both cut points and the last diagnostic after redaction", async () => {
+    const d = deps({
+      run: (cmd, _env, sinks, timeoutMs) =>
+        runWithSecrets(cmd, { TOKEN: SECRET }, sinks, { timeoutMs }),
+    });
+    const diagnostic = "\nfinal diagnostic [REDACTED:TOKEN]";
+    const stream = "认证".repeat(18000);
+    const { body } = await result(d, "akb_run", {
+      env: [{ name: "TOKEN", ref: "ref:fixture" }],
+      command: [
+        process.execPath,
+        "-e",
+        "process.stderr.write('认证'.repeat(18000)); process.stderr.write('\\nfinal diagnostic '+process.env.TOKEN)",
+      ],
+    });
+    expect(body.stderr).toMatch(/^认证/);
+    expect(body.stderr.endsWith(diagnostic)).toBe(true);
+    expect(body.stderr).not.toContain("\uFFFD");
+    expect(body.stderr).not.toContain(SECRET);
+    expect(body.stdout_dropped_bytes).toBe(0);
+    expect(Buffer.byteLength(body.stderr)).toBeLessThanOrEqual(65536);
+    expect(body.stderr_dropped_bytes).toBe(
+      Buffer.byteLength(stream + diagnostic) -
+        Buffer.byteLength(body.stderr.replace("\n[... omitted ...]\n", "")),
+    );
   });
 
   it("passes a start failure on as a tool error", async () => {

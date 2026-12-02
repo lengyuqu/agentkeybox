@@ -1,6 +1,6 @@
 ---
 name: agentkeybox
-description: 通过 AgentKeybox (akb) CLI 或 MCP 安全使用 Vaultwarden 保险库中的凭据、SSH 密钥、TOTP 与通行密钥。当任务需要用保险库里的密码/令牌跑命令、查找账号、按文件夹整理导入条目、读取 TOTP、新建或轮换凭据与 SSH 密钥、用 passkey 登录、配置或排查 akb 时使用。核心约束：凭据值绝不进入 agent 上下文或对话记录，优先用 run 注入。适用于本仓库源码构建场景；不适用于实现 Bitwarden 客户端源码功能或通用 vault 产品咨询。
+description: 通过 AgentKeybox (akb) CLI 或 MCP 安全使用 Vaultwarden 保险库中的凭据、SSH 密钥、TOTP 与通行密钥。当任务需要用保险库里的密码/令牌跑命令、查找账号、按文件夹整理导入条目、读取 TOTP、新建或轮换凭据与 SSH 密钥、用 passkey 登录、配置或排查 akb 时使用。核心约束：凭据值绝不进入 agent 上下文或对话记录，优先用 run 注入。适用于已配置的 MCP 服务、已安装 CLI 和源码构建；不适用于实现 Bitwarden 客户端源码功能或通用 vault 产品咨询。
 metadata:
   version: "0.1.0"
 ---
@@ -9,7 +9,7 @@ metadata:
 
 ## 概述
 
-AgentKeybox 是面向 agent 的 Vaultwarden 客户端，基于本仓库 `apps/cli` 的 Bitwarden SDK 构建。CLI 入口为仓库根目录的 `./akb`，MCP 入口为 `akb mcp`。设计前提：agent 会用凭据，但不能看到凭据值。
+AgentKeybox 是面向 agent 的 Vaultwarden 客户端，基于本仓库 `apps/cli` 的 Bitwarden SDK 构建。MCP 和命令行都可使用保险库。设计前提：agent 会用凭据，但不能看到凭据值。
 
 完整命令语法见 `references/commands.md`；错误码、平台差异与边界见 `references/troubleshooting.md`。仅在需要具体参数或排错时读取对应 reference，不要一次全部加载。
 
@@ -25,22 +25,22 @@ AgentKeybox 是面向 agent 的 Vaultwarden 客户端，基于本仓库 `apps/cl
 
 ## 调用入口
 
-`akb` 不在任何 shell 的 PATH 中（bash 与 PowerShell 均已核实）。按 shell 选择调用方式，均从仓库根目录执行：
+已有 MCP 连接时，先用 `tools/list` 查看当前服务实际提供的工具及 `inputSchema`。例如需要可重试的轮换时，应先确认 `akb_rotate` 有 `request_id` 参数，然后用 `akb_status` 核对 profile。版本号相同的本地构建也可能提供不同能力。
 
-| shell            | 调用形式                                              | 说明                        |
-| ---------------- | ----------------------------------------------------- | --------------------------- |
-| bash / git-bash  | `./akb --profile <name> ...`                          | 根目录 `akb` 是 node 启动器 |
-| PowerShell       | `node apps/cli/build-akb/akb.js --profile <name> ...` | 避免直接执行 shebang 脚本   |
-| 任一（构建产物） | `node apps/cli/build-akb/akb.js ...`                  | 通用、最稳妥                |
+使用已安装的 CLI 时，在任务当前目录探测可执行文件、版本和所需子命令。以下分别是 POSIX shell 和 PowerShell 的探测示例。
 
-前置条件：`apps/cli/build-akb/akb.js` 存在。若无，先构建：
-
-```bash
-npm ci --ignore-scripts --no-audit --no-fund
-npm run build:akb --workspace @bitwarden/cli
+```sh
+akb_bin=$(command -v akb) && printf '%s\n' "$akb_bin" && "$akb_bin" --version && "$akb_bin" item set --help
 ```
 
-Windows 上若读取报 `akb-credentials.exe` 相关失败，需带助手重新构建 `npm run build:akb:win-x64 --workspace @bitwarden/cli`（webpack 会清理助手，只重跑 webpack 后必须重编助手）。
+```powershell
+$akbCommand = Get-Command akb -CommandType Application -ErrorAction Stop
+$akbCommand.Source
+& $akbCommand.Source --version
+& $akbCommand.Source item set --help
+```
+
+后续示例中的 `akb` 指上述选定的可执行文件。涉及项目文件时保留任务的工作目录。只在用户要求源码构建或验证时，从 AgentKeybox 仓库运行 `./akb`（Windows 使用 `node apps/cli/build-akb/akb.js`）。构建方法见仓库 README。
 
 ## 决策树：该用哪个接口
 
@@ -60,10 +60,10 @@ Windows 上若读取报 `akb-credentials.exe` 相关失败，需带助手重新�
 ### 1. 首次接入（人完成登录）
 
 ```bash
-./akb --profile home config server https://vault.example.com
-./akb --profile home auth login --email you@example.com     # 终端隐藏读取主密码
-./akb --profile home status --json
-./akb --profile home sync --json
+akb --profile home config server https://vault.example.com
+akb --profile home auth login --email you@example.com     # 终端隐藏读取主密码
+akb --profile home status --json
+akb --profile home sync --json
 ```
 
 服务器必须是 HTTPS（含本地测试）。私有 CA 用 `NODE_EXTRA_CA_CERTS` 指向证书。
@@ -71,9 +71,9 @@ Windows 上若读取报 `akb-credentials.exe` 相关失败，需带助手重新�
 ### 2. 找账号（只看元数据）
 
 ```bash
-./akb --profile home account list --search github --json
-./akb --profile home account list --url https://github.com/login --json
-./akb --profile home account show id:ITEM_UUID --json
+akb --profile home account list --search github --json
+akb --profile home account list --url https://github.com/login --json
+akb --profile home account show id:ITEM_UUID --json
 ```
 
 `--url` 按域名匹配登录，`uris` 只显示协议+主机（不含路径/查询串，避免令牌泄露）。`--trashed` 查回收站（不能与 `--url` 同用）。
@@ -81,14 +81,14 @@ Windows 上若读取报 `akb-credentials.exe` 相关失败，需带助手重新�
 ### 3. 用凭据跑命令（核心模式）
 
 ```bash
-./akb --profile home run \
+akb --profile home run \
   --env GH_TOKEN=ref:github/ci \
   --env DB_USER=ref:db/prod#username \
   -- gh pr list
 ```
 
 - 字段默认 `password`；可写 `#username` / `#notes` / `#private_key` / `#totp` / `#custom:<字段名>`。
-- 全部引用先解析，任一失败则不启动命令。
+- 全部引用先解析。绑定失败时看 `env_index`（从 0 开始）和 `env_name` 修正该项。`started: false` 表示命令尚未启动。
 - 命令不经 shell，参数不展开；Windows 的 `.cmd`/`.bat` 用 `-- cmd /c script.cmd`。
 - 输出中的值被打码成 `[REDACTED:<变量名>]`；打码是兜底不是沙箱，不要依赖它对抗恶意命令。
 - 退出码透传；AKB 自身错误用 2–10，`RUN_FAILED`=9，用 `--json` 区分。
@@ -97,29 +97,31 @@ Windows 上若读取报 `akb-credentials.exe` 相关失败，需带助手重新�
 
 ```bash
 # 新建，密码由 AKB 生成
-./akb --profile home item create --name GitHub --ref github/ci \
+akb --profile home item create --name GitHub --ref github/ci \
   --username bot --url https://github.com --generate-password --length 32
 
 # 新值从 stdin 读入
-printf '%s' "$NEW" | ./akb --profile home item set ref:github/ci --field password --stdin
+printf '%s' "$NEW" | akb --profile home item set ref:github/ci --field password --stdin
 
 # SSH 密钥：生成 / 导入 / 轮换
-./akb --profile home item create --type ssh --name Deploy --ref ssh/deploy --generate-key
-./akb --profile home item set ref:ssh/deploy --field private_key --generate
-./akb --profile home item set ref:ssh/deploy --field private_key --stdin < /tmp/new_key
+akb --profile home item create --type ssh --name Deploy --ref ssh/deploy --generate-key
+akb --profile home item set ref:ssh/deploy --field private_key --generate
+akb --profile home item set ref:ssh/deploy --field private_key --stdin < /tmp/new_key
 
 # 删除与恢复
-./akb --profile home item delete ref:github/ci
-./akb --profile home item restore id:ITEM_UUID
+akb --profile home item delete ref:github/ci
+akb --profile home item restore id:ITEM_UUID
 ```
 
 `agentkeybox.` 开头的自定义字段由 AKB 管理，不可修改。值上限 64 KiB，末尾一个换行会被去掉。
 
+轮换密码或 SSH 密钥时，为一次操作生成一个非秘密 `request_id`，在同一 profile 的重试中复用。CLI 用 `item set --generate --request-id <id>`。收到 `ROTATION_UNCONFIRMED` 时只用原 ID 查询结果；新 ID 会被视为新的轮换。
+
 ### 5. TOTP
 
 ```bash
-./akb --profile home credential get id:ITEM_UUID --field totp --json   # 人手动用，含 expires_in
-./akb --profile home run --env CODE=ref:github/ci#totp -- ./login.sh   # agent 用，不暴露值
+akb --profile home credential get id:ITEM_UUID --field totp --json   # 人手动用，含 expires_in
+akb --profile home run --env CODE=ref:github/ci#totp -- ./login.sh   # agent 用，不暴露值
 ```
 
 `#totp` 注入时保证至少 3 秒有效，不足会等下一窗口。
@@ -127,11 +129,11 @@ printf '%s' "$NEW" | ./akb --profile home item set ref:github/ci --field passwor
 ### 6. 会话与锁屏
 
 ```bash
-./akb --profile home auth lock                      # 撤销已保存的解锁能力
-./akb --profile home auth unlock                    # 人输入主密码重新绑定
-./akb --profile home session policy set --idle 30m --max 12h
-./akb --profile home session policy show
-./akb --profile home session policy set --idle never --max never
+akb --profile home auth lock                      # 撤销已保存的解锁能力
+akb --profile home auth unlock                    # 人输入主密码重新绑定
+akb --profile home session policy set --idle 30m --max 12h
+akb --profile home session policy show
+akb --profile home session policy set --idle never --max never
 ```
 
 到期后下一条命令返回 `VAULT_LOCKED`，`status` 的 `lock_reason` 为 `session_expired`。设置立即生效，无需重启（AKB 没有常驻服务）。设上限前已解锁的会话视为已到期，需重新解锁。
@@ -139,9 +141,9 @@ printf '%s' "$NEW" | ./akb --profile home item set ref:github/ci --field passwor
 撞到锁时想提醒人，可以配置一条通知命令（由用户配置，agent 不要自行改动）：
 
 ```bash
-./akb --profile home session unlock-hook set 'notify-send "AgentKeybox" "Unlock needed"'
-./akb --profile home session unlock-hook show
-./akb --profile home session unlock-hook clear
+akb --profile home session unlock-hook set 'notify-send "AgentKeybox" "Unlock needed"'
+akb --profile home session unlock-hook show
+akb --profile home session unlock-hook clear
 ```
 
 命令不经过 shell，也不接收参数和凭据。

@@ -45,6 +45,8 @@
 | `INVALID_SECRET_SPEC` / `INVALID_CHALLENGE` / `INVALID_DURATION` / `INVALID_POLICY`              | `--env` / 挑战 / 时长 / 策略参数非法            |
 | `INVALID_SSH_KEY` / `SSH_KEY_FAILED`                                                             | SSH 私钥无法解析或类型不支持；错误不回显输入    |
 | `INVALID_TOTP` / `TOTP_FAILED`                                                                   | TOTP 种子格式非法 / 生成失败                    |
+| `ROTATION_UNCONFIRMED` | 在同一 profile 用原请求 ID 和原参数重试以核实；仍待核实时检查条目历史。 |
+| `REQUEST_ID_CONFLICT` | 请求 ID 已绑定到另一轮换。检查目标和生成参数。 |
 | `WRITE_CONFLICT`                                                                                 | 写入基于旧副本被服务端拒绝，已重试一次仍失败    |
 | `WRITE_FAILED` / `PERMISSION_DENIED`                                                             | 写入失败 / 只读条目                             |
 
