@@ -15,7 +15,7 @@ import { clearUnlockHook, loadUnlockHook, parseHookCommand, saveUnlockHook } fro
 
 const program = new Command("akb")
   .description("AgentKeybox: source-based Bitwarden client for Vaultwarden (MVP)")
-  .version("0.4.0 (Bitwarden cli-v2026.11.0)")
+  .version("0.4.1 (Bitwarden cli-v2026.11.0)")
   .option("--profile <name>", "Isolated vault profile", "default")
   .option("--json", "Machine-readable output; never prompt")
   .option("--no-input", "Never prompt")
@@ -246,7 +246,7 @@ program
     await serveMcp(process.stdin, process.stdout, {
       perform,
       readOnly: options.readOnly === true,
-      version: "0.4.0",
+      version: "0.4.1",
       // Standard output belongs to the protocol, so a command run over MCP gets no stdin.
       run: (command, specs, sinks, timeoutMs, cwd) =>
         runCommand(perform, audit, () => {}, command, specs, sinks, {
