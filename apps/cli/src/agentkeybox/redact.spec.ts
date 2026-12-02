@@ -20,6 +20,14 @@ describe("Redactor", () => {
     );
   });
 
+  it("immediately releases a safe prompt and holds only a possible secret prefix", () => {
+    const redactor = new Redactor(secrets);
+    expect(redactor.write(Buffer.from("Continue? ")).toString()).toBe("Continue? ");
+    expect(redactor.write(Buffer.from("value=s3cr3")).toString()).toBe("value=");
+    expect(redactor.write(Buffer.from("t-Value/+=.")).toString()).toBe("[REDACTED:TOKEN].");
+    expect(redactor.end()).toHaveLength(0);
+  });
+
   it("catches a value split at every possible chunk boundary", () => {
     const text = "before s3cr3t-Value/+= after";
     for (let split = 1; split < text.length; split++) {
@@ -53,6 +61,16 @@ describe("Redactor", () => {
     expect(filter({ SHORT: "abcd", LONG: "abcdefgh" }, ["x abcdefgh y"])).toBe(
       "x [REDACTED:LONG] y",
     );
+  });
+
+  it("holds a complete short match until a possible longer match is decided", () => {
+    const redactor = new Redactor({ SHORT: "abcd", LONG: "abcdefgh" });
+    expect(redactor.write(Buffer.from("x abcd")).toString()).toBe("x ");
+    expect(redactor.write(Buffer.from("efgh y")).toString()).toBe("[REDACTED:LONG] y");
+  });
+
+  it("finds a possible prefix after a mismatch on repeated bytes", () => {
+    expect(filter({ KEY: "ababc" }, ["z abababa", "bc."])).toBe("z abab[REDACTED:KEY].");
   });
 
   it("never rescans its own label", () => {

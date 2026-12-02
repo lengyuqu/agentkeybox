@@ -32,10 +32,26 @@ function variants(secret: string): string[] {
   return found.filter((text) => text.length >= MIN_REDACTED_LENGTH);
 }
 
+function advancePrefix(text: string, fallback: Uint32Array, matched: number, byte: string): number {
+  while (matched > 0 && text[matched] !== byte) {
+    matched = fallback[matched - 1];
+  }
+  return text[matched] === byte ? matched + 1 : matched;
+}
+
+/** Match proper prefixes in linear time, even for credentials with repeated bytes. */
+function prefixFallback(text: string): Uint32Array {
+  const fallback = new Uint32Array(text.length - 1);
+  for (let i = 1; i < fallback.length; i++) {
+    fallback[i] = advancePrefix(text, fallback, fallback[i - 1], text[i]);
+  }
+  return fallback;
+}
+
 export class Redactor {
   private readonly pattern: RegExp | undefined;
   private readonly labels = new Map<string, string>();
-  private readonly hold: number;
+  private readonly prefixes: { text: string; fallback: Uint32Array }[];
   private pending = "";
 
   /** @param secrets environment variable name to secret value */
@@ -49,7 +65,7 @@ export class Redactor {
     }
     // Longest first, so a value that contains a shorter one is replaced as a whole.
     const texts = [...this.labels.keys()].sort((a, b) => b.length - a.length);
-    this.hold = texts.length ? texts[0].length - 1 : 0;
+    this.prefixes = texts.map((text) => ({ text, fallback: prefixFallback(text) }));
     this.pattern = texts.length
       ? new RegExp(texts.map((text) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")).join("|"), "g")
       : undefined;
@@ -65,13 +81,29 @@ export class Redactor {
     return this.scan(this.pending, true);
   }
 
+  /** Hold only a suffix that can become a credential when the next chunk arrives. */
+  private pendingLength(buffer: string): number {
+    let longest = 0;
+    for (const { text, fallback } of this.prefixes) {
+      const maxPrefix = Math.min(buffer.length, fallback.length);
+      if (maxPrefix <= longest || text.lastIndexOf(buffer[buffer.length - 1], maxPrefix - 1) < 0) {
+        continue;
+      }
+      let matched = 0;
+      for (let i = buffer.length - maxPrefix; i < buffer.length; i++) {
+        matched = advancePrefix(text, fallback, matched, buffer[i]);
+      }
+      longest = Math.max(longest, matched);
+    }
+    return longest;
+  }
+
   private scan(buffer: string, final: boolean): Buffer {
     if (!this.pattern) {
       return Buffer.from(buffer, "latin1");
     }
-    // A match that starts before this index is entirely inside the buffer. A match starting
-    // later could continue into the next chunk, so that tail is held back and rescanned.
-    const limit = final ? buffer.length : Math.max(0, buffer.length - this.hold);
+    // A complete match in the pending suffix can still be the prefix of a longer match.
+    const limit = final ? buffer.length : buffer.length - this.pendingLength(buffer);
     let output = "";
     let cursor = 0;
     this.pattern.lastIndex = 0;

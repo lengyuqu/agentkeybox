@@ -1,8 +1,8 @@
 import { CipherRepromptType } from "@bitwarden/common/vault/enums/cipher-reprompt-type";
 import { CipherType } from "@bitwarden/common/vault/enums/cipher-type";
 
-interface BindingFailure {
-  env_index: number;
+interface StartFailure {
+  env_index?: number;
   env_name?: string;
   started: false;
 }
@@ -12,7 +12,7 @@ export class AkbError extends Error {
     readonly code: string,
     message: string,
     readonly exitCode = 1,
-    readonly binding?: BindingFailure,
+    readonly startFailure?: StartFailure,
   ) {
     super(message);
   }
@@ -27,7 +27,7 @@ export interface Reply {
   schema_version: 1;
   ok: boolean;
   data?: unknown;
-  error?: { code: string; message: string; exit_code: number } & Partial<BindingFailure>;
+  error?: { code: string; message: string; exit_code: number } & Partial<StartFailure>;
 }
 
 export function failure(error: unknown): Reply {
@@ -39,7 +39,7 @@ export function failure(error: unknown): Reply {
       code: known ? error.code : "INTERNAL_ERROR",
       message: known ? error.message : "Operation failed; no upstream payload was logged.",
       exit_code: known ? error.exitCode : 1,
-      ...(known ? error.binding : undefined),
+      ...(known ? error.startFailure : undefined),
     },
   };
 }
@@ -141,6 +141,27 @@ export function origins(item: Item): string[] {
   return [...found];
 }
 
+function requiresMasterPassword(item: Item): boolean {
+  return (item.reprompt ?? CipherRepromptType.None) !== CipherRepromptType.None;
+}
+
+export function assertNoMasterPasswordReprompt(item: Item): void {
+  if (requiresMasterPassword(item)) {
+    throw new AkbError(
+      "PERMISSION_DENIED",
+      "This item asks for the master password each time; use it in an official client.",
+      7,
+    );
+  }
+}
+
+function assertCredentialReadable(item: Item): void {
+  assertNoMasterPasswordReprompt(item);
+  if (item.viewPassword === false) {
+    throw new AkbError("PERMISSION_DENIED", "Credential visibility is restricted.", 7);
+  }
+}
+
 export function metadata(item: Item) {
   const labels = item.fields?.filter((field) => field.name === PURPOSE_FIELD);
   const purpose = labels?.length === 1 ? knownPurpose(labels[0].value) : undefined;
@@ -156,7 +177,7 @@ export function metadata(item: Item) {
     names.add(name!);
   }
   const injectable =
-    active && item.viewPassword !== false
+    active && item.viewPassword !== false && !requiresMasterPassword(item)
       ? [
           ...(item.login?.username != null ? ["username"] : []),
           ...(item.login?.password != null ? ["password"] : []),
@@ -251,7 +272,7 @@ export interface SecretSpec {
 }
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
-export function bindingFailure(env_index: number, name: unknown): BindingFailure {
+export function bindingFailure(env_index: number, name: unknown): StartFailure {
   return {
     env_index,
     ...(typeof name === "string" && ENV_NAME.test(name) ? { env_name: name } : {}),
@@ -262,9 +283,9 @@ export function bindingFailure(env_index: number, name: unknown): BindingFailure
 const SECRET_FIELD = /^(password|username|notes|private_key|public_key|totp|custom:.+)$/;
 
 /**
- * Parse `NAME=<ref>[#<field>]`. The field defaults to `password`. A trailing `#suffix` is
- * treated as the field only when it is a valid field name, so references containing `#`
- * keep working. Error text never repeats the input.
+ * Parse `NAME=<ref>[#<field>]`. The field defaults to `password`.
+ * Item IDs cannot contain `#`. A named reference reserves `#custom:` as a field delimiter
+ * and otherwise uses the trailing suffix if it is a built-in field name.
  */
 export function parseSecretSpec(spec: string, index = 0): SecretSpec {
   const eq = spec.indexOf("=");
@@ -279,7 +300,12 @@ export function parseSecretSpec(spec: string, index = 0): SecretSpec {
     );
   }
   let field = "password";
-  const hash = ref.lastIndexOf("#");
+  const custom = ref.indexOf("#custom:", 1);
+  const hash = ref.startsWith("id:")
+    ? ref.indexOf("#")
+    : custom > 0 && SECRET_FIELD.test(ref.slice(custom + 1))
+      ? custom
+      : ref.lastIndexOf("#");
   if (hash > 0 && SECRET_FIELD.test(ref.slice(hash + 1))) {
     field = ref.slice(hash + 1);
     ref = ref.slice(0, hash);
@@ -375,9 +401,7 @@ export async function credentialValue(
   if (field !== "totp") {
     return { value: credential(item, field) };
   }
-  if (item.viewPassword === false) {
-    throw new AkbError("PERMISSION_DENIED", "Credential visibility is restricted.", 7);
-  }
+  assertCredentialReadable(item);
   const seed = item.login?.totp;
   if (!seed?.trim()) {
     throw new AkbError("FIELD_NOT_FOUND", "Credential field not found.", 5);
@@ -414,9 +438,7 @@ export async function resolveSecrets(
 }
 
 export function credential(item: Item, field: string): string {
-  if (item.viewPassword === false) {
-    throw new AkbError("PERMISSION_DENIED", "Credential visibility is restricted.", 7);
-  }
+  assertCredentialReadable(item);
   let value: string | undefined;
   switch (field) {
     case "password":

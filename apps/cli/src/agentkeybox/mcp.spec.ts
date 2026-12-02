@@ -399,6 +399,19 @@ describe("akb_run", () => {
     expect(d.run).not.toHaveBeenCalled();
   });
 
+  it.each([[], [""], ["  "], ["program", "arg\0rest"]])(
+    "rejects a malformed command before resolving credentials",
+    async (...command) => {
+      const d = deps();
+      const r = await result(d, "akb_run", {
+        command,
+        env: [{ name: "TOKEN", ref: "id:one" }],
+      });
+      expect(r.body).toMatchObject({ code: "INVALID_ARGUMENT", started: false });
+      expect(d.run).not.toHaveBeenCalled();
+    },
+  );
+
   it("reports a timeout, and cuts very long output", async () => {
     const d = deps({
       run: jest.fn().mockImplementation(async (_c, _s, sinks) => {

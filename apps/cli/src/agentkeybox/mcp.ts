@@ -313,8 +313,8 @@ const TOOLS: Tool[] = [
         command: {
           type: "array",
           minItems: 1,
-          items: { type: "string" },
-          description: "The program, then its arguments.",
+          items: { type: "string", maxLength: 8192 },
+          description: "A non-empty program name, then its arguments. NUL bytes are invalid.",
         },
         timeout_seconds: {
           type: "integer",
@@ -328,11 +328,26 @@ const TOOLS: Tool[] = [
     call: async (input, deps) => {
       const env = input.env;
       const command = input.command;
-      if (!Array.isArray(env) || !Array.isArray(command) || command.length === 0) {
-        throw invalid("Provide env and command as lists.");
+      if (
+        !Array.isArray(command) ||
+        command.length === 0 ||
+        command.some(
+          (part, index) =>
+            typeof part !== "string" ||
+            part.length > 8192 ||
+            part.includes("\0") ||
+            (index === 0 && !part.trim()),
+        )
+      ) {
+        throw new AkbError(
+          "INVALID_ARGUMENT",
+          "Provide a non-empty program and string arguments of up to 8192 characters without NUL bytes.",
+          2,
+          { started: false },
+        );
       }
-      if (command.some((part) => typeof part !== "string" || part.length > 8192)) {
-        throw invalid("Each command item must be a string.");
+      if (!Array.isArray(env)) {
+        throw invalid("Provide env as a list.");
       }
       const specs = parseSecretSpecsPayload(
         JSON.stringify(
@@ -657,7 +672,7 @@ function toolFailure(error: unknown) {
         type: "text",
         text: JSON.stringify({
           code: known ? error.code : "INTERNAL_ERROR",
-          ...(known ? error.binding : undefined),
+          ...(known ? error.startFailure : undefined),
           message: known ? error.message : "Operation failed; no upstream payload was logged.",
         }),
       },

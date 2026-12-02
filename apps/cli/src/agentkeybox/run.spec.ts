@@ -133,6 +133,14 @@ describe("secret specifications", () => {
     });
   });
 
+  it.each(["id:one", "ref:team#east"])("preserves hashes inside a custom field for %s", (ref) => {
+    expect(parseSecretSpec("TOKEN=" + ref + "#custom:api#production#password")).toEqual({
+      name: "TOKEN",
+      ref,
+      field: "custom:api#production#password",
+    });
+  });
+
   it("rejects malformed specifications without echoing them", () => {
     for (const bad of ["", "NOEQUALS", "=ref:x", "1BAD=ref:x", "A-B=ref:x", "A=", "A B=ref:x"]) {
       expect(() => parseSecretSpec(bad)).toThrow("Use NAME=");

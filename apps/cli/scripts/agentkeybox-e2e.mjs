@@ -1140,6 +1140,119 @@ try {
   }
   assert.equal(listed.stderr, "", "The server writes nothing else");
 
+  const protectedItem = await api(
+    "/api/ciphers",
+    {
+      ...seed,
+      name: encrypt(Buffer.from("Fixture with master-password re-prompt"), userKey),
+      reprompt: 1,
+      fields: [],
+    },
+    token,
+  );
+  const protectedRef = "id:" + protectedItem.id;
+  const protectedMeta = (await akb(["account", "show", protectedRef, "--json"])).json.data;
+  assert.deepEqual(protectedMeta.injectable_fields, []);
+  assert.ok(!protectedMeta.operations.includes("akb_run"));
+  for (const field of ["password", "totp"]) {
+    const blocked = await akb(
+      ["credential", "get", protectedRef, "--field", field, "--json"],
+      undefined,
+      7,
+    );
+    assert.equal(blocked.json.error.code, "PERMISSION_DENIED");
+  }
+  const noOp = [process.execPath, "-e", "process.exit(0)"];
+  const protectedCli = await akb(
+    ["--json", "run", "--env", "TOKEN=" + protectedRef, "--", ...noOp],
+    undefined,
+    7,
+  );
+  const protectedError = JSON.parse(protectedCli.stdout).error;
+  assert.equal(protectedError.code, "PERMISSION_DENIED");
+  assert.equal(protectedError.started, false);
+  const guarded = await mcp([
+    initialize,
+    toolCall(1, "akb_show", { ref: protectedRef }),
+    toolCall(2, "akb_run", {
+      env: [{ name: "TOKEN", ref: protectedRef }],
+      command: noOp,
+    }),
+  ]);
+  assert.deepEqual(toolBody(guarded.replies.get(1)).injectable_fields, []);
+  assert.equal(toolBody(guarded.replies.get(2)).code, "PERMISSION_DENIED");
+  assert.equal(toolBody(guarded.replies.get(2)).started, false);
+  pass("CLI and MCP respect item master-password re-prompt and report no injectable fields");
+
+  const hashField = "custom:service#production#password";
+  await akb(["item", "set", ref, "--field", hashField, "--stdin", "--json"], secret);
+  const echoToken = [process.execPath, "-e", "console.log(process.env.TOKEN)"];
+  const hashCli = await akb(["run", "--env", "TOKEN=" + ref + "#" + hashField, "--", ...echoToken]);
+  assert.equal(hashCli.stdout.trim(), "[REDACTED:TOKEN]");
+  const hashMcp = await mcp([
+    initialize,
+    toolCall(1, "akb_run", {
+      env: [{ name: "TOKEN", ref, field: hashField }],
+      command: echoToken,
+    }),
+    toolCall(2, "akb_run", { env: [{ name: "TOKEN", ref }], command: [""] }),
+    toolCall(3, "akb_run", { env: [{ name: "TOKEN", ref }], command: ["program", "a\0b"] }),
+  ]);
+  assert.equal(toolBody(hashMcp.replies.get(1)).stdout.trim(), "[REDACTED:TOKEN]");
+  pass("CLI and MCP can inject a custom field whose name contains hashes");
+  for (const id of [2, 3]) {
+    const malformed = hashMcp.replies.get(id);
+    assert.equal(malformed.result.isError, true);
+    assert.equal(toolBody(malformed).code, "INVALID_ARGUMENT");
+    assert.equal(toolBody(malformed).started, false);
+  }
+  pass("MCP rejects malformed command arguments before starting a process");
+
+  const prompt = "Fixture input> ";
+  const interactiveArgs = [
+    "run",
+    "--env",
+    "TOKEN=" + ref,
+    "--",
+    process.execPath,
+    "-e",
+    "process.stdout.write(" +
+      JSON.stringify(prompt) +
+      "); " +
+      "process.stdin.once('data', () => { console.log(process.env.TOKEN); process.stdin.pause(); });",
+  ];
+  const interactive = spawn(
+    binary || process.execPath,
+    binary ? interactiveArgs : [cli, ...interactiveArgs],
+    { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
+  );
+  let promptOutput = "";
+  let inputSent = false;
+  interactive.stderr.resume();
+  interactive.stdout.on("data", (chunk) => {
+    promptOutput += chunk;
+    if (!inputSent && promptOutput.includes(prompt)) {
+      inputSent = true;
+      interactive.stdin.end("ok\n");
+    }
+  });
+  const promptTimeout = setTimeout(() => interactive.kill(), 20000);
+  try {
+    const exit = await new Promise((resolve, reject) => {
+      interactive.once("close", resolve);
+      interactive.once("error", reject);
+    });
+    assert.ok(inputSent, "The CLI must display the prompt before the caller sends input");
+    assert.equal(exit, 0);
+    assert.ok(
+      promptOutput.trim() === prompt + "[REDACTED:TOKEN]",
+      "The later credential is redacted",
+    );
+  } finally {
+    clearTimeout(promptTimeout);
+  }
+  pass("CLI shows an interactive prompt before input and still redacts later output");
+
   // Writes through MCP accept no values, only generation.
   const written = await mcp([
     initialize,

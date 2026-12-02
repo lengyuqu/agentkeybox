@@ -10,7 +10,7 @@ import { isValidRpId } from "@bitwarden/common/platform/services/fido2/domain-ut
 import { Fido2AuthenticatorService } from "@bitwarden/common/platform/services/fido2/fido2-authenticator.service";
 import { Fido2Utils } from "@bitwarden/common/platform/services/fido2/fido2-utils";
 import { UserId } from "@bitwarden/common/types/guid";
-import { CipherRepromptType, CipherType } from "@bitwarden/common/vault/enums";
+import { CipherType } from "@bitwarden/common/vault/enums";
 import { Cipher } from "@bitwarden/common/vault/models/domain/cipher";
 import { CipherView } from "@bitwarden/common/vault/models/view/cipher.view";
 import { FolderView } from "@bitwarden/common/vault/models/view/folder.view";
@@ -46,6 +46,7 @@ import { clearPendingPasskey, loadPendingPasskey, savePendingPasskey } from "./p
 import { deadline, defaultPolicy, SessionPolicy } from "./policy";
 import {
   AkbError,
+  assertNoMasterPasswordReprompt,
   credentialValue,
   Item,
   metadata,
@@ -461,14 +462,7 @@ export class Backend {
     if (!credential) {
       throw new AkbError("FIELD_NOT_FOUND", "This item has no passkey.", 5);
     }
-    // Re-entering the master password is a person's check; nothing here can pass it.
-    if (view.reprompt !== CipherRepromptType.None) {
-      throw new AkbError(
-        "PERMISSION_DENIED",
-        "This item asks for the master password each time; use it in an official client.",
-        7,
-      );
-    }
+    assertNoMasterPasswordReprompt(view);
     if (!(await isValidRpId(credential.rpId, request.origin))) {
       throw new AkbError("INVALID_ORIGIN", "This passkey is not for that site.", 2);
     }
@@ -525,13 +519,7 @@ export class Backend {
       throw new AkbError("UNSUPPORTED_FIELD", "A passkey can only be added to a login.", 10);
     }
     assertEditable(view);
-    if (view.reprompt !== CipherRepromptType.None) {
-      throw new AkbError(
-        "PERMISSION_DENIED",
-        "This item asks for the master password each time; use it in an official client.",
-        7,
-      );
-    }
+    assertNoMasterPasswordReprompt(view);
     if (view.login.fido2Credentials?.length) {
       throw new AkbError("PASSKEY_EXISTS", "This login already has a passkey.", 6);
     }

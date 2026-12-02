@@ -89,6 +89,8 @@ node apps/cli/build-akb/akb.js --help
 
 引用支持 `id:<条目 UUID>` 和 `ref:<精确名称>`。后者对应条目的 `agentkeybox.ref` 自定义字段。重复引用报错。凭据字段支持 `password`、`username`、`notes`、`private_key`、`public_key`、`totp` 和 `custom:<字段名>`；只在明确读取时输出值。`--raw` 不添加换行。
 
+启用了主密码二次确认的条目可通过元数据查找。`credential get`、CLI `run` 和 MCP `akb_run` 读取这些条目的凭据时返回 `PERMISSION_DENIED`。请在官方客户端完成二次确认。
+
 `account list --url <地址或域名>` 只列出匹配该地址的登录，复用上游的域名和 URI 匹配规则（含等价域名），可与 `--search` 同时使用。裸域名会按 `https://` 处理。结果里的 `uris` 只显示协议加主机，不含路径和查询串，因为地址里可能带令牌。
 
 `totp` 字段由上游 SDK 生成一次性验证码。`credential get --field totp --json` 同时返回 `expires_in`（剩余有效秒数）。AKB 面向 Vaultwarden，不复制上游命令行对 TOTP 的会员检查。
@@ -104,11 +106,11 @@ node apps/cli/build-akb/akb.js --help
   -- gh pr list
 ```
 
-- `--env NAME=<引用>[#字段]`：引用同上；字段默认 `password`，可写 `#username`、`#notes`、`#private_key`、`#totp`、`#custom:<字段名>` 等。`#totp` 注入的验证码至少还有 3 秒有效期，不足时会等到下一个窗口再生成。`#` 后不是合法字段名时，它属于引用本身。可重复使用，环境变量名不区分大小写地不得重复。
+- `--env NAME=<引用>[#字段]` 的字段默认是 `password`，也可使用 `#username`、`#notes`、`#private_key`、`#totp` 或 `#custom:<字段名>`。`#custom:` 后的字段名可以含 `#`。引用名称本身含 `#custom:` 时，请用条目 ID。`#totp` 会等待至少还有 3 秒有效期的验证码。同一个环境变量名只能绑定一次，名称按不区分大小写比较。
 - 全部引用先一次性解析：任何一个失败，命令都不会启动。
 - 命令直接启动，不经过 shell，参数不会被解释或展开。Windows 上 `.cmd`、`.bat` 需要通过解释器运行，例如 `-- cmd /c script.cmd`。
 - 子进程的标准输出和标准错误经过滤，注入的值会被替换为 `[REDACTED:<变量名>]`。同时覆盖原文、JSON 转义、URL 编码、base64、base64url 和十六进制，并处理跨数据块的情况。长度不足 4 个字符的值不过滤。过滤是兜底，不是保证：被命令以其他方式变换过的值无法识别。真正的保证是值不进入调用方的上下文，除非命令自己把它打印出来。
-- 标准输入保持连接；标准输出和标准错误是管道，不是终端，因此没有颜色和交互提示。
+- CLI 保持标准输入连接，及时转发管道中已完成脱敏检查的输出。需要终端设备的程序应使用它们支持的管道模式。MCP 关闭子进程标准输入，在命令结束后返回输出。
 - 退出码原样透传，被信号终止时为 `128+信号号`。AKB 自身错误（启动前）使用 2–10；`RUN_FAILED` 为 9。因此子命令自己的退出码可能与之重合，需要区分时用 `--json`，AKB 的失败会以 JSON 输出。
 - 命令行里只出现引用，不出现值；也不会写 `.env` 之类的文件。
 

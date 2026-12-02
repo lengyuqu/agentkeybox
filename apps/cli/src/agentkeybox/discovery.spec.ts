@@ -78,7 +78,10 @@ describe("discovery metadata", () => {
     }
     expect(metadata({ ...imported, isDeleted: true }).operations).toEqual([]);
     expect(metadata({ ...imported, viewPassword: false }).injectable_fields).toEqual([]);
-    expect(metadata({ ...imported, reprompt: 1 }).operations).not.toContain("akb_passkey_assert");
+    expect(metadata({ ...imported, reprompt: 1 })).toMatchObject({
+      injectable_fields: [],
+      operations: [],
+    });
   });
 
   it("treats a blank seed as no totp", () => {
@@ -135,6 +138,23 @@ describe("totp fields", () => {
 
   it("does not add timing information to other fields", async () => {
     await expect(credentialValue(items[0], "password")).resolves.toEqual({ value: "pw-1" });
+  });
+
+  it("denies reading and injecting fields from a master-password-reprompt item", async () => {
+    const protectedItem = { ...items[0], reprompt: 1 };
+    const generate = jest.fn();
+    for (const field of ["password", "totp"]) {
+      await expect(credentialValue(protectedItem, field, generate)).rejects.toMatchObject({
+        code: "PERMISSION_DENIED",
+      });
+      await expect(
+        resolveSecrets([protectedItem], [{ name: "TOKEN", ref: "id:one", field }], generate),
+      ).rejects.toMatchObject({
+        code: "PERMISSION_DENIED",
+        startFailure: { env_index: 0, env_name: "TOKEN", started: false },
+      });
+    }
+    expect(generate).not.toHaveBeenCalled();
   });
 
   it("reports a missing seed without calling the generator", async () => {
