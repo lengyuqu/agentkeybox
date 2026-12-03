@@ -1,4 +1,4 @@
-# AgentKeybox — 面向 AI Agent 的密码管理 CLI
+# AgentKeybox — 让 AI agent 使用你已有的保险库
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE.txt)
 [![Release](https://img.shields.io/github/v/release/lengyuqu/agentkeybox?include_prereleases&label=release)](https://github.com/lengyuqu/agentkeybox/releases/latest)
@@ -7,11 +7,17 @@
 
 [English](README.md) · **简体中文**
 
-AgentKeybox（`akb`）是一个开源的**面向 AI agent 的密码管理 CLI**。它连接你自托管的 [Vaultwarden](https://github.com/dani-garcia/vaultwarden) / Bitwarden 保险库，让 agent **使用凭据而永远看不到凭据**：值只注入子进程的环境变量，不打印到输出；内置的 [MCP](#面向-agent-框架的-mcp-服务) 服务在设计上**没有任何工具返回密码、TOTP 验证码、私钥或其他秘密字段值**到模型上下文（只暴露非秘密的元数据，其中包含登录名和用户名）。一个 CLI 覆盖密码、TOTP 验证码、SSH 密钥和通行密钥，并附带不含值的审计日志。
+AgentKeybox（`akb`）让 AI agent 使用你已经在跑的 [Vaultwarden](https://github.com/dani-garcia/vaultwarden) / Bitwarden 保险库。密码、验证码、SSH 密钥和通行密钥继续放在这个保险库里。Agent 拿条目的名字工作（`ref:github/ci`），真正需要密钥的程序才收到值。
+
+编程 agent 会执行命令，这些命令又经常要密钥：推代码、调 API、连数据库、过二次验证。密钥一旦写进对话、`.env` 或命令行参数，就会留在模型上下文、聊天记录和 shell 历史里。AgentKeybox 把这件事分成三步：
+
+- **Agent 选择用哪一条。** 它看到名称、用户名、文件夹和用途。
+- **需要密钥的程序收到值。** `akb run` 把值放进该进程的环境变量。命令直接启动，值留在对话外面。
+- **解锁由人完成。** 主密码在你自己的终端里输入。桌面锁屏、空闲超时或总时长到期后，这次会话结束，agent 等你再次解锁。
+
+保险库仍在你的服务器上。这台机器只保留加密缓存，会话密钥放在操作系统的凭据存储里。内置的 [MCP](#面向-agent-框架的-mcp-服务) 服务让 Cursor、Claude Code 等客户端走同一条边界：可以查找、注入、签署通行密钥，秘密字段留在本机进程里。
 
 > **状态：实验性开发版。** 已用真实 Vaultwarden 做过端到端验证，但它不是安全保证，也不是可用于生产的发布版。参见[安全模型与限制](#安全模型与限制)和完整[验证记录](AGENTKEYBOX.md)。
-
-**为什么需要它：** coding agent 要跑命令，命令需要密钥。把密码贴进提示词、`.env` 文件或命令行参数，值就会进入 agent 的上下文、对话记录和 shell 历史。AgentKeybox 补上这个缺口：agent 只操作**引用**（`ref:github/ci`），永远不接触值。
 
 ## 目录
 
@@ -37,7 +43,7 @@ AgentKeybox（`akb`）是一个开源的**面向 AI agent 的密码管理 CLI**�
 | **TOTP / 二次验证**            | 从保险库的 TOTP 种子生成一次性验证码；`#totp` 注入时自动等待有效窗口                                                                                                                                                             |
 | **SSH 密钥**                   | 生成 Ed25519 密钥对或导入已有私钥；轮换密钥；多行私钥整体注入环境变量                                                                                                                                                            |
 | **通行密钥（FIDO2/WebAuthn）** | `passkey assert` 登录、`passkey create` 注册——私钥始终留在保险库里                                                                                                                                                               |
-| **会话与锁屏门控**             | 会话恢复密钥存入 macOS Keychain / Windows 凭据管理器 / Linux Secret Service（headless Linux 退化为私有 0600 文件，`status` 会如实报告）；桌面锁屏时拒绝读取（仅 macOS 和 Windows，Linux 没有桌面锁屏门控）；支持空闲和总时长上限 |
+| **会话与锁屏门控**             | 会话恢复密钥存入 macOS Keychain、Windows 凭据管理器或 Linux Secret Service（无图形界面的 Linux 退化为私有 0600 文件，`status` 会如实报告）。macOS、Windows 和 Linux 本地图形会话在锁屏时拒绝读取。SSH、TTY 和无图形界面的 Linux 没有锁屏，只受空闲和总时长限制 |
 | **可配置解锁提示**             | `session unlock-hook` 在命令发现保险库锁着时执行你指定的命令（桌面通知、终端），不经过 shell，也拿不到凭据                                                                                                                       |
 | **API Key 登录**               | `auth login --apikey` 用于无人值守主机；client_secret 只从标准输入读                                                                                                                                                             |
 | **审计日志**                   | JSON 行格式的 `audit.log` 记录哪个引用在何时被哪条命令使用——不含任何值                                                                                                                                                           |
@@ -129,7 +135,7 @@ akb --profile home run \
 AgentKeybox 的设计目标：
 
 - 让凭据值不进入 agent 的上下文、对话记录和日志。agent 只引用 `ref:github/ci`，值只在子进程里存在。
-- 会话恢复密钥存入 macOS Keychain / Windows 凭据管理器 / Linux Secret Service；锁屏或会话断开时拒绝读取（仅 macOS 和 Windows；Linux 没有桌面锁屏概念，只有 session policy 的时间限制）。headless Linux 没有 Secret Service 时退化为 profile 目录下的私有 `0600` 文件——这是明确的降级，`status` 会以 `session_store: file` 报告。
+- 会话恢复密钥存入 macOS Keychain、Windows 凭据管理器或 Linux Secret Service；锁屏或会话断开时拒绝读取。这条限制适用于 macOS、Windows 和 Linux 本地图形会话。SSH、TTY 和无图形界面的 Linux 没有锁屏，只受会话时长限制。headless Linux 没有 Secret Service 时，会话密钥退化为 profile 目录下的私有 `0600` 文件——这是明确的降级，`status` 会以 `session_store: file` 报告。
 - 可选地，在命令发现保险库锁着时执行你配置的 `session unlock-hook`，提醒人来解锁——hook 不经过 shell，也拿不到凭据。
 - 记录不含值的审计日志（POSIX 下 0600）：谁在什么时候用了哪个引用。
 - 只做软删除：agent 可以把条目移进回收站，但永远无法永久销毁数据。

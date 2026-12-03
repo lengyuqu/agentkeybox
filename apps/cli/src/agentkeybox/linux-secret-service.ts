@@ -12,6 +12,7 @@ import { AkbError } from "./protocol";
  */
 
 const SERVICE = "dev.agentkeybox.session.v1";
+export const LOCKED_USE_SERVICE = "dev.agentkeybox.locked-use.v1";
 
 /** A D-Bus session and `secret-tool` are both needed to reach a keyring. */
 export function secretServiceAvailable(): boolean {
@@ -75,22 +76,25 @@ function run(
 }
 
 /**
- * Read, save or remove the session key for a profile. The key travels over the tool's stdin
- * and stdout, never on a command line. A missing item is `undefined`, not an error.
+ * Read, save or remove one secret. The value travels over the tool's stdin and stdout,
+ * never on a command line. A missing item is `undefined`, not an error.
  */
-export async function secretServiceSession(
+export async function secretServiceItem(
+  service: string,
   account: string,
   operation: "read" | "save" | "remove",
-  key?: string,
+  secret?: string,
+  label?: string,
+  failure: () => AkbError = unavailable,
 ): Promise<string | undefined> {
-  const base = ["service", SERVICE, "account", account];
+  const base = ["service", service, "account", account];
   if (operation === "save") {
     const { status } = await run(
-      ["store", "--label", `AgentKeybox session ${account}`, ...base],
-      key,
+      ["store", "--label", label ?? `AgentKeybox ${service} ${account}`, ...base],
+      secret,
     );
     if (status !== 0) {
-      throw unavailable();
+      throw failure();
     }
     return undefined;
   }
@@ -101,7 +105,7 @@ export async function secretServiceSession(
     // only a normal exit 1 with no diagnostic is the documented no-match path.
     // Killed/signaled/spawn-failed processes are status -1 and never count as absent.
     if (status !== 0 && !(status === 1 && !hasStderr)) {
-      throw unavailable();
+      throw failure();
     }
     return undefined;
   }
@@ -111,9 +115,18 @@ export async function secretServiceSession(
     return undefined;
   }
   if (status !== 0) {
-    throw unavailable();
+    throw failure();
   }
   return stdout;
+}
+
+/** Read, save or remove the session key for a profile. */
+export async function secretServiceSession(
+  account: string,
+  operation: "read" | "save" | "remove",
+  key?: string,
+): Promise<string | undefined> {
+  return secretServiceItem(SERVICE, account, operation, key, `AgentKeybox session ${account}`);
 }
 
 function unavailable(): AkbError {

@@ -138,6 +138,15 @@ akb --profile home session policy set --idle never --max never
 
 到期后下一条命令返回 `VAULT_LOCKED`，`status` 的 `lock_reason` 为 `session_expired`。设置立即生效，无需重启（AKB 没有常驻服务）。设上限前已解锁的会话视为已到期，需重新解锁。
 
+Windows 本地控制台和 Linux 本地图形会话锁屏后默认不能读保险库。用户只能在自己的交互终端里限时放开：
+
+```bash
+akb --profile home session locked-use enable --minutes 120
+akb --profile home session locked-use revoke
+```
+
+不要代为申请、批准或输入主密码。SSH、RDP 和无图形会话没有这项能力。macOS 正式构建默认关闭。
+
 撞到锁时想提醒人，可以配置一条通知命令（由用户配置，agent 不要自行改动）：
 
 ```bash

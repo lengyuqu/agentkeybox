@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { linuxLease, linuxLockedUseSupported } from "./linux-locked-use";
+import { linuxLockedUseScreen } from "./linux-logind";
 import { runNativeHelper } from "./native-helper";
 import { AkbError } from "./protocol";
 import { requireActiveScreen } from "./screen";
@@ -21,6 +23,9 @@ export function lockedUseMinutes(input: string | undefined): number {
 }
 
 export async function lockedUseSupported(): Promise<boolean> {
+  if (process.platform === "linux") {
+    return linuxLockedUseSupported();
+  }
   if (process.platform !== "win32" && process.platform !== "darwin") {
     return false;
   }
@@ -39,6 +44,9 @@ export async function requireLockedUseSupport() {
 
 /** This is deliberately separate from legacy `screen`: exit 4 there is not a positive lock. */
 export async function lockedUseScreen(): Promise<"unlocked" | "locked" | "unavailable"> {
+  if (process.platform === "linux") {
+    return linuxLockedUseScreen();
+  }
   if (process.platform !== "win32" && process.platform !== "darwin") {
     return "unavailable";
   }
@@ -79,6 +87,9 @@ export function lockedUseDeadline(dir: string, now = Date.now()): number | undef
 
 async function nativeLease(dir: string, op: "read" | "save" | "remove", input?: string) {
   const account = createHash("sha256").update(dir).digest("hex");
+  if (process.platform === "linux") {
+    return linuxLease(account, op, input);
+  }
   const { status, stdout } = await runNativeHelper([`${op}-locked`, account], input);
   if (op === "read" && status === 44) {
     return undefined;

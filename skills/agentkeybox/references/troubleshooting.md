@@ -69,8 +69,8 @@
 | 会话恢复密钥 | Credential Manager                                          | Keychain（需 12+）                             | 后台服务                              |
 | 构建产物     | `akb.exe` + `akb-credentials.exe` 同目录                    | `akb` + `akb-keychain` 同目录                  | `build-akb/akb.js`                    |
 | 构建命令     | `npm run build:akb:win-x64 -w @bitwarden/cli`（含助手编译） | `npm run dist:akb:mac-arm64 -w @bitwarden/cli` | `npm run build:akb -w @bitwarden/cli` |
-| 超时策略     | 默认无上限，锁屏控制                                        | 默认无上限，锁屏控制                           | 支持 `session policy`；无锁屏门控     |
-| 桌面要求     | 交互桌面；RDP 断开/无桌面会拒绝                             | 解锁的 Mac                                     | 无                                    |
+| 超时策略     | 默认无上限，锁屏控制                                        | 默认无上限，锁屏控制                           | 本地图形会话由锁屏控制；其余只用 `session policy` |
+| 桌面要求     | 交互桌面；RDP 断开/无桌面会拒绝                             | 解锁的 Mac                                     | 只认本进程的本地图形 logind 会话；SSH/TTY 不门控 |
 
 ### Windows `UNSAFE_DIRECTORY`
 

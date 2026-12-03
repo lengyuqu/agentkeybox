@@ -1,4 +1,4 @@
-# AgentKeybox — Password Manager CLI for AI Agents
+# AgentKeybox — AI agents use your existing vault
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE.txt)
 [![Release](https://img.shields.io/github/v/release/lengyuqu/agentkeybox?include_prereleases&label=release)](https://github.com/lengyuqu/agentkeybox/releases/latest)
@@ -7,11 +7,17 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-AgentKeybox (`akb`) is an open-source **password manager CLI built for AI agents**. It connects to your self-hosted [Vaultwarden](https://github.com/dani-garcia/vaultwarden) / Bitwarden vault and lets agents **use credentials without ever seeing them**: secrets are injected into child-process environment variables instead of being printed, and the bundled [MCP](#mcp-server-for-agent-frameworks) server is designed so that **no tool returns a password, TOTP code, private key, or other secret field value** into the model's context (only non-secret metadata, which includes the login name and username). One CLI covers passwords, TOTP codes, SSH keys, and passkeys — with a value-free audit log.
+AgentKeybox (`akb`) is the way an AI agent uses a [Vaultwarden](https://github.com/dani-garcia/vaultwarden) or Bitwarden vault you already run. Passwords, TOTP seeds, SSH keys, and passkeys stay in that vault. The agent works with an item's name (`ref:github/ci`). The program that needs the secret receives the value.
+
+Coding agents run commands, and those commands need secrets: push code, call an API, open a database, pass a second factor. Once a secret is pasted into the chat, written into a `.env`, or placed on the command line, it remains in the model context, the transcript, and the shell history. AgentKeybox separates the three jobs:
+
+- **The agent picks the item.** It sees the name, username, folder, and purpose.
+- **The program that needs the secret receives it.** `akb run` places the value in that process's environment. The command is started directly, and the value stays out of the conversation.
+- **A person unlocks.** The master password is typed in your own terminal. When the screen locks, or the idle or maximum session time is reached, that session ends and the agent waits for you to unlock again.
+
+The vault stays on your server. This machine keeps an encrypted cache, and the session key lives in the operating system's credential store. The built-in [MCP](#mcp-server-for-agent-frameworks) server gives Cursor, Claude Code, and other clients the same boundary: they can find items, inject secrets, and sign passkeys, while secret fields stay in the local process.
 
 > **Status: experimental development build.** End-to-end tested against real Vaultwarden, but not a security guarantee and not a production release. See [Security model & limitations](#security-model--limitations) and the full [verification log](AGENTKEYBOX.md).
-
-**Why it exists:** coding agents run commands, and commands need secrets. Pasting a password into a prompt, a `.env` file, or a command-line argument leaks it into agent context, chat logs, and shell history. AgentKeybox closes that gap: the agent works with **references** (`ref:github/ci`), never with values.
 
 ## Table of contents
 
@@ -37,7 +43,7 @@ AgentKeybox (`akb`) is an open-source **password manager CLI built for AI agents
 | **TOTP / 2FA**                   | Generate one-time codes from vault TOTP seeds; inject with `#totp`, including expiry-aware timing                                                                                                                                                                                            |
 | **SSH keys**                     | Generate Ed25519 key pairs or import existing private keys; rotate keys; inject multi-line private keys as env vars                                                                                                                                                                          |
 | **Passkeys (FIDO2/WebAuthn)**    | `passkey assert` to sign in and `passkey create` to register — the private key never leaves the vault                                                                                                                                                                                        |
-| **Session & lock-screen gating** | Session key in the macOS Keychain / Windows Credential Manager / Linux Secret Service (a private 0600 file on headless Linux, reported via `status`); refuses to read while the desktop is locked (macOS and Windows only — Linux has no desktop-lock gate); idle and max-age session limits |
+| **Session & lock-screen gating** | Session key in the macOS Keychain, Windows Credential Manager, or Linux Secret Service (a private 0600 file on headless Linux, reported via `status`). Screen lock blocks reads on macOS, Windows, and a local Linux graphical session. SSH, a TTY, and headless Linux have no lock screen, so only the idle and maximum session times apply there |
 | **Configurable unlock prompt**   | `session unlock-hook` runs a command you choose (desktop notification, terminal) when a command finds the vault locked — never through a shell, never with secrets                                                                                                                           |
 | **API key login**                | `auth login --apikey` for unattended hosts; the client secret only ever comes in over stdin                                                                                                                                                                                                  |
 | **Audit log**                    | JSON-lines `audit.log` records which reference was used by which command, when — never the values                                                                                                                                                                                            |
@@ -129,7 +135,7 @@ For a generated rotation, choose a new non-secret `request_id` and pass it to `a
 What AgentKeybox is designed to do:
 
 - Keep credential values out of the agent's context, conversation records, and logs. The agent references `ref:github/ci`; only the child process ever holds the value.
-- Store the session-recovery key in the macOS Keychain, Windows Credential Manager, or Linux Secret Service, and refuse reads while the screen is locked or the session is disconnected (macOS and Windows; Linux has no desktop lock screen, so there only the session policy limits a session). On a headless Linux host with no Secret Service it falls back to a private `0600` file in the profile directory — a deliberate downgrade that `status` reports as `session_store: file`.
+- Store the session-recovery key in the macOS Keychain, Windows Credential Manager, or Linux Secret Service, and refuse reads while the screen is locked or the session is disconnected. The lock applies on macOS, Windows, and a local Linux graphical session. SSH, a TTY, and a headless Linux host have no lock screen, so only the session time limits apply there. On a headless Linux host with no Secret Service the session key falls back to a private `0600` file in the profile directory — a deliberate downgrade that `status` reports as `session_store: file`.
 - Optionally run a command you configure (`session unlock-hook`) when a command finds the vault locked, so a human is told an unlock is needed — the hook never goes through a shell and never receives secrets.
 - Record a value-free audit trail (`audit.log`, 0600 on POSIX) of who used which reference and when.
 - Soft-delete only: agents can trash items but never permanently destroy them.

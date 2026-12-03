@@ -1,9 +1,13 @@
+import { linuxScreenState } from "./linux-logind";
 import { runNativeHelper } from "./native-helper";
 import { AkbError } from "./protocol";
 
 export type ScreenState = "unlocked" | "locked" | "unavailable" | "not_applicable";
 
 export async function screenState(): Promise<ScreenState> {
+  if (process.platform === "linux") {
+    return linuxScreenState();
+  }
   if (process.platform !== "darwin" && process.platform !== "win32") {
     return "not_applicable";
   }

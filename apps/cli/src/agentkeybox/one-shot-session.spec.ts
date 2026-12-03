@@ -43,9 +43,11 @@ jest.mock("./screen", () => ({
 
 let dir: string;
 const leaseKey = Buffer.alloc(64, 42).toString("base64");
+const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
 const authStatus = jest.fn();
 const fullSync = jest.fn();
 beforeEach(() => {
+  Object.defineProperty(process, "platform", { value: "darwin" });
   jest.clearAllMocks();
   jest.mocked(screenState).mockReset().mockResolvedValue("unlocked");
   jest.mocked(lockedUseScreen).mockReset().mockResolvedValue("unlocked");
@@ -76,6 +78,9 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  if (originalPlatform) {
+    Object.defineProperty(process, "platform", originalPlatform);
+  }
   rmSync(dir, { recursive: true, force: true });
 });
 

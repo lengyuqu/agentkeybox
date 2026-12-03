@@ -516,7 +516,7 @@ try {
     assert.equal(screenState, "unlocked");
     pass("CLI recognizes the active desktop session");
   } else {
-    // Linux has no desktop-lock gate in this build.
+    // This environment has no local graphical logind session, so the lock gate stays off.
     assert.equal(screenState, "not_applicable");
     pass("CLI runs in the foreground on Linux");
   }

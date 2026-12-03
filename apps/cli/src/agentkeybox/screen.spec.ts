@@ -1,7 +1,11 @@
+import { linuxScreenState } from "./linux-logind";
 import { runNativeHelper } from "./native-helper";
 import { requireActiveScreen, screenState } from "./screen";
 
 jest.mock("./native-helper");
+jest.mock("./linux-logind", () => ({
+  linuxScreenState: jest.fn(),
+}));
 
 const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
 
@@ -34,8 +38,10 @@ describe.each(["darwin", "win32"])("%s credential access", (platform) => {
   });
 });
 
-it("does not invoke a desktop helper on Linux", async () => {
+it("asks logind and does not use the desktop helper when Linux has no graphical session", async () => {
   Object.defineProperty(process, "platform", { value: "linux" });
+  jest.mocked(linuxScreenState).mockResolvedValue("not_applicable");
   await expect(screenState()).resolves.toBe("not_applicable");
+  expect(linuxScreenState).toHaveBeenCalledTimes(1);
   expect(runNativeHelper).not.toHaveBeenCalled();
 });

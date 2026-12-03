@@ -118,6 +118,15 @@
 
 `--idle` 最后使用后空闲时间，`--max` 解锁总时长，先到者为准。立即对之后每条命令生效。到期后下一条命令 `VAULT_LOCKED`，`status.lock_reason = session_expired`。设上限前已解锁的会话视为过期，需重新解锁。策略存 `session-policy.json`，时间戳存 `session-state.json`，均不含密钥。
 
+## 锁屏授权
+
+| 命令                          | 参数                                                         |
+| ----------------------------- | ------------------------------------------------------------ |
+| `session locked-use enable`   | `--minutes <1-1440>`，必须在本人的交互终端里输入主密码       |
+| `session locked-use revoke`   | 只取消锁屏授权，不锁定普通会话                               |
+
+Windows 本地控制台和 Linux 本地图形会话（logind 的 `x11`/`wayland`）可用。macOS 需要带预览宏编译的钥匙串助手。SSH、RDP 和远程图形会话不能授予或使用。授权到期不会延长，并且仍受 `session policy` 限制。
+
 ## MCP
 
 `akb mcp [--read-only]` — stdio 服务。工具包括 `akb_status`、`akb_find`、`akb_show`、`akb_folders`、`akb_run`、`akb_passkey_assert`、`akb_passkey_create`、`akb_passkey_discard`、`akb_create`、`akb_folder_create`、`akb_move`、`akb_set_purpose`、`akb_rotate`、`akb_restore` 和 `akb_delete`。
