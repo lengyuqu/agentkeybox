@@ -3,6 +3,7 @@ import { Writable } from "node:stream";
 
 import {
   AkbError,
+  beforeRunFailure,
   bindingFailure,
   CREDENTIAL_PURPOSES,
   parsePurpose,
@@ -146,6 +147,46 @@ function whole(input: Json, key: string): string | undefined {
     throw invalid(`Provide ${key} as a whole number.`);
   }
   return String(value);
+}
+
+function runArguments(input: Json) {
+  const { command, env } = input;
+  if (
+    !Array.isArray(command) ||
+    command.length === 0 ||
+    command.some(
+      (part, index) =>
+        typeof part !== "string" ||
+        part.length > 8192 ||
+        part.includes("\0") ||
+        (index === 0 && !part.trim()),
+    )
+  ) {
+    throw invalid(
+      "Provide a non-empty program and string arguments of up to 8192 characters without NUL bytes.",
+    );
+  }
+  if (!Array.isArray(env)) {
+    throw invalid("Provide env as a list.");
+  }
+  const specs = parseSecretSpecsPayload(
+    JSON.stringify(
+      env.map((entry: Json) => ({
+        name: entry.name,
+        ref: entry.ref,
+        field: entry.field === undefined ? "password" : entry.field,
+      })),
+    ),
+  );
+  const seconds = Number(whole(input, "timeout_seconds") ?? DEFAULT_TIMEOUT_SECONDS);
+  if (seconds < 1 || seconds > MAX_TIMEOUT_SECONDS) {
+    throw invalid(`timeout_seconds must be from 1 to ${MAX_TIMEOUT_SECONDS}.`);
+  }
+  const cwd = text(input, "cwd");
+  if (cwd !== undefined && (!isAbsolute(cwd) || cwd.includes("\0"))) {
+    throw invalid("Provide cwd as an absolute directory path.");
+  }
+  return { command: command as string[], specs, timeoutMs: seconds * 1000, cwd };
 }
 
 /** Keep redacted bytes in owned, bounded storage. The suffix is a circular buffer. */
@@ -326,53 +367,20 @@ const TOOLS: Tool[] = [
       required: ["env", "command"],
     },
     call: async (input, deps) => {
-      const env = input.env;
-      const command = input.command;
-      if (
-        !Array.isArray(command) ||
-        command.length === 0 ||
-        command.some(
-          (part, index) =>
-            typeof part !== "string" ||
-            part.length > 8192 ||
-            part.includes("\0") ||
-            (index === 0 && !part.trim()),
-        )
-      ) {
-        throw new AkbError(
-          "INVALID_ARGUMENT",
-          "Provide a non-empty program and string arguments of up to 8192 characters without NUL bytes.",
-          2,
-          { started: false },
-        );
+      let args: ReturnType<typeof runArguments>;
+      try {
+        args = runArguments(input);
+      } catch (error) {
+        throw beforeRunFailure(error);
       }
-      if (!Array.isArray(env)) {
-        throw invalid("Provide env as a list.");
-      }
-      const specs = parseSecretSpecsPayload(
-        JSON.stringify(
-          env.map((entry: Json) => ({
-            name: entry.name,
-            ref: entry.ref,
-            field: entry.field === undefined ? "password" : entry.field,
-          })),
-        ),
-      );
-      const seconds = Number(whole(input, "timeout_seconds") ?? DEFAULT_TIMEOUT_SECONDS);
-      if (seconds < 1 || seconds > MAX_TIMEOUT_SECONDS) {
-        throw invalid(`timeout_seconds must be from 1 to ${MAX_TIMEOUT_SECONDS}.`);
-      }
-      const cwd = text(input, "cwd");
-      if (cwd !== undefined && (!isAbsolute(cwd) || cwd.includes("\0"))) {
-        throw invalid("Provide cwd as an absolute directory path.");
-      }
+      const { command, specs, timeoutMs, cwd } = args;
       const out = capture();
       const err = capture();
       const outcome = await deps.run(
-        command as string[],
+        command,
         specs,
         { out: out.sink, err: err.sink },
-        seconds * 1000,
+        timeoutMs,
         cwd,
       );
       const stdout = out.result();
@@ -723,11 +731,15 @@ export async function handleMessage(message: unknown, deps: McpDeps): Promise<Js
         return fault(id, -32602, "Unknown tool.");
       }
       const input = params.arguments === undefined ? {} : params.arguments;
-      if (!input || typeof input !== "object" || Array.isArray(input)) {
-        return reply(id, toolFailure(invalid("Arguments must be an object.")));
+      try {
+        if (!input || typeof input !== "object" || Array.isArray(input)) {
+          throw invalid("Arguments must be an object.");
+        }
+        validateKeys(input, tool.inputSchema);
+      } catch (error) {
+        return reply(id, toolFailure(tool.name === "akb_run" ? beforeRunFailure(error) : error));
       }
       try {
-        validateKeys(input, tool.inputSchema);
         const data = await tool.call(input as Json, deps);
         if (tool.name === "akb_find") {
           const page = data as FindPage;

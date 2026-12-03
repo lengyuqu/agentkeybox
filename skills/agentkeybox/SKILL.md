@@ -34,7 +34,7 @@ akb_bin=$(command -v akb) && printf '%s\n' "$akb_bin" && "$akb_bin" --version &&
 ```
 
 ```powershell
-$akbCommand = Get-Command akb -CommandType Application -ErrorAction Stop
+$akbCommand = Get-Command akb -CommandType Application -ErrorAction Stop | Select-Object -First 1
 $akbCommand.Source
 & $akbCommand.Source --version
 & $akbCommand.Source item set --help

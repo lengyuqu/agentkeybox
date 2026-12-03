@@ -2,9 +2,8 @@ import { performance } from "node:perf_hooks";
 
 import { AuditRecord, auditCommand, auditField, auditSelector, AuditSink } from "./audit";
 import { runForegroundCommand } from "./one-shot";
-import { AkbError, SecretSpec, VAULT_ACCESS } from "./protocol";
+import { AkbError, beforeRunFailure, SecretSpec } from "./protocol";
 import { runWithSecrets, RunOptions, RunOutcome, RunSinks, TIMEOUT_EXIT_CODE } from "./run";
-import { requireActiveScreen, screenState } from "./screen";
 
 /** Perform one vault operation and return its data. Failures are thrown as AkbError. */
 export type Perform = (
@@ -16,9 +15,6 @@ export type Perform = (
 export function performer(profile: string): Perform {
   return async (operation, args = {}, signal) => {
     const data = await runForegroundCommand(profile, { operation, args }, signal);
-    if (VAULT_ACCESS.includes(operation)) {
-      requireActiveScreen(await screenState());
-    }
     signal?.throwIfAborted();
     return data;
   };
@@ -56,16 +52,15 @@ export async function runCommand(
   const timeoutMs = options?.timeoutMs;
   const deadline = timeoutMs === undefined ? Infinity : performance.now() + timeoutMs;
   const controller = timeoutMs === undefined ? undefined : new AbortController();
-  const pending = perform(
-    "resolve",
-    { specs: JSON.stringify(specs) },
-    controller?.signal,
-  ) as Promise<{
-    values: Record<string, string>;
-  }>;
   let timer: NodeJS.Timeout | undefined;
-  let data: Awaited<typeof pending> | undefined;
+  type Resolved = { values: Record<string, string> };
+  let data: Resolved | undefined;
   try {
+    const pending = perform(
+      "resolve",
+      { specs: JSON.stringify(specs) },
+      controller?.signal,
+    ) as Promise<Resolved>;
     if (controller) {
       // Reply when the deadline passes. The serialized queue still waits for the aborted
       // operation to release the profile and clear the process-wide session key.
@@ -84,7 +79,7 @@ export async function runCommand(
     }
   } catch (error) {
     if (performance.now() < deadline) {
-      throw error;
+      throw beforeRunFailure(error);
     }
   } finally {
     clearTimeout(timer);

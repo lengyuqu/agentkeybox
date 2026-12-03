@@ -124,6 +124,7 @@ export class Backend {
     private readonly readScreen = screenState,
     private readonly signal?: AbortSignal,
     private readonly profile = "default",
+    private readonly readActualScreen = readScreen,
   ) {}
 
   /** TOTP codes come from the upstream SDK; AKB only handles timing. */
@@ -707,8 +708,12 @@ export class Backend {
     const state = await s.authService.getAuthStatus();
     const account = await firstValueFrom(s.accountService.activeAccount$);
     const env = await firstValueFrom(s.environmentService.environment$);
-    const screen = await this.readScreen();
-    const screenBlocksAccess = screen === "locked" || screen === "unavailable";
+    const screen = await this.readActualScreen();
+    const accessScreen =
+      screen === "locked" && this.readScreen !== this.readActualScreen
+        ? await this.readScreen()
+        : screen;
+    const screenBlocksAccess = accessScreen === "locked" || accessScreen === "unavailable";
     return {
       profile: this.profile,
       status:
@@ -721,7 +726,7 @@ export class Backend {
           ? null
           : screen === "unavailable"
             ? "screen_state_unavailable"
-            : screen === "locked"
+            : screen === "locked" && screenBlocksAccess
               ? "screen_locked"
               : state === AuthenticationStatus.Locked
                 ? "vault_locked"
@@ -857,12 +862,13 @@ export class Backend {
         }
         return this.status();
       }
-      case "unlock": {
+      case "unlock":
+      case "unlock-for-locked-use": {
         if (state === AuthenticationStatus.LoggedOut) {
           throw this.loginRequired();
         }
         requireActiveScreen(await this.readScreen());
-        if (state === AuthenticationStatus.Unlocked) {
+        if (state === AuthenticationStatus.Unlocked && request.operation === "unlock") {
           return this.status();
         }
         if (!a.password) {

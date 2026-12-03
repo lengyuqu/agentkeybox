@@ -3,7 +3,7 @@ import { constants } from "node:os";
 import { join } from "node:path";
 import type { Writable } from "node:stream";
 
-import { AkbError } from "./protocol";
+import { AkbError, beforeRunFailure } from "./protocol";
 import { Redactor } from "./redact";
 
 export interface RunSinks {
@@ -57,15 +57,23 @@ export function runWithSecrets(
     // Only timed runs need a new POSIX session/group. In particular, ordinary interactive
     // commands must retain their terminal's process group and stdin behavior.
     const ownGroup = process.platform !== "win32" && options.timeoutMs !== undefined;
-    const child = spawn(command[0], command.slice(1), {
-      env,
-      shell: false,
-      cwd: options.cwd,
-      windowsHide: true,
-      detached: ownGroup,
-      // stdin stays attached for commands that read it; output goes through the filter.
-      stdio: [options.stdin ?? "inherit", "pipe", "pipe"],
-    });
+    const start = () =>
+      spawn(command[0], command.slice(1), {
+        env,
+        shell: false,
+        cwd: options.cwd,
+        windowsHide: true,
+        detached: ownGroup,
+        // stdin stays attached for commands that read it; output goes through the filter.
+        stdio: [options.stdin ?? "inherit", "pipe", "pipe"],
+      });
+    let child: ReturnType<typeof start>;
+    try {
+      child = start();
+    } catch (error) {
+      reject(beforeRunFailure(error));
+      return;
+    }
     let timedOut = false;
     let closed = false;
     let terminationComplete = false;
@@ -217,6 +225,7 @@ export function runWithSecrets(
               ? "Command cannot be started directly; on Windows run scripts through their interpreter."
               : "Could not start the command.",
           9,
+          child.pid === undefined ? { started: false } : undefined,
         ),
       );
     });

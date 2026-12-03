@@ -64,8 +64,19 @@ describe("runCommand", () => {
     const audit = jest.fn();
     await expect(
       runCommand(perform, audit, () => {}, [node, "-e", "1"], specs),
-    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    ).rejects.toMatchObject({ code: "NOT_FOUND", startFailure: { started: false } });
     expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("keeps binding details when a specific credential cannot be resolved", async () => {
+    const startFailure = { env_index: 0, env_name: "TOKEN", started: false } as const;
+    const error = new AkbError("NOT_FOUND", "Account not found.", 5, startFailure);
+    const perform = jest.fn().mockRejectedValue(error);
+    await expect(runCommand(perform, jest.fn(), () => {}, [node], specs)).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      exitCode: 5,
+      startFailure,
+    });
   });
 
   it("times out a queued run without resolving its secrets later", async () => {

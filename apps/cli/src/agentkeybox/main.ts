@@ -5,10 +5,11 @@ import * as inquirer from "inquirer";
 
 import { fileAudit } from "./audit";
 import { readSecretInput } from "./input";
+import { lockedUseMinutes, lockedUseScreen, requireLockedUseSupport } from "./locked-use";
 import { serveMcp } from "./mcp";
 import { performer, runCommand, serialized } from "./operations";
 import { loadPolicy, noSessionLimits, parseDuration, savePolicy } from "./policy";
-import { profileDirectory } from "./profile";
+import { profileDirectory, validateProfile } from "./profile";
 import { AkbError, failure, parseSecretSpecs, Reply } from "./protocol";
 import { requireActiveScreen, screenState } from "./screen";
 import { clearUnlockHook, loadUnlockHook, parseHookCommand, saveUnlockHook } from "./unlock-hook";
@@ -21,13 +22,17 @@ const program = new Command("akb")
   .option("--no-input", "Never prompt")
   .exitOverride();
 
+function machineOutput(): boolean {
+  return process.env.BW_RESPONSE === "true" || program.opts().json;
+}
+
 function print(reply: Reply, raw = false) {
   if (!reply.ok) {
-    process.exitCode = reply.error.exit_code;
+    process.exitCode = process.env.BW_CLEANEXIT ? 0 : reply.error.exit_code;
   }
-  if (raw && reply.ok) {
+  if (raw && reply.ok && !machineOutput()) {
     process.stdout.write((reply.data as { value: string }).value);
-  } else if (program.opts().json || reply.ok) {
+  } else if (machineOutput() || reply.ok) {
     process.stdout.write(JSON.stringify(reply) + "\n");
   } else {
     const binding =
@@ -50,12 +55,12 @@ async function send(operation: string, args: Record<string, string> = {}, raw = 
   print({ schema_version: 1, ok: true, data: await request(operation, args) }, raw);
 }
 
-async function password(fromStdin: boolean): Promise<string> {
+async function password(fromStdin: boolean, message = "Vault master password:"): Promise<string> {
   requireActiveScreen(await screenState());
   if (fromStdin) {
     return readSecretInput(process.stdin, 16384, "Password input exceeds limit.");
   }
-  if (program.opts().json || program.opts().input === false || !process.stdin.isTTY) {
+  if (machineOutput() || program.opts().input === false || !process.stdin.isTTY) {
     throw new AkbError(
       "INPUT_REQUIRED",
       "Use --password-stdin or run interactively in your terminal.",
@@ -65,7 +70,7 @@ async function password(fromStdin: boolean): Promise<string> {
   const answer = await inquirer.createPromptModule({ output: process.stderr })({
     type: "password",
     name: "password",
-    message: "Vault master password:",
+    message,
   });
   return answer.password;
 }
@@ -159,7 +164,7 @@ program
   )
   .option("--raw", "Output only the value, with no trailing newline")
   .action((ref: string, options) => {
-    if (options.raw && program.opts().json) {
+    if (options.raw && machineOutput()) {
       throw new AkbError("INVALID_OPTIONS", "--raw and --json are mutually exclusive.", 2);
     }
     return send("get", { ref, field: options.field }, options.raw);
@@ -184,7 +189,7 @@ program
       command,
       parseSecretSpecs(options.env),
     );
-    process.exitCode = outcome.exit_code;
+    process.exitCode = process.env.BW_CLEANEXIT ? 0 : outcome.exit_code;
   });
 const passkeys = program
   .command("passkey")
@@ -398,6 +403,46 @@ item
   .description("Move a login to the vault's trash, where it can be restored. Needs an exact ref.")
   .action((ref: string) => send("delete", { ref }));
 const session = program.command("session").description("Unlock session controls");
+const lockedUse = session
+  .command("locked-use")
+  .description("Manage time-limited locked-screen use");
+lockedUse
+  .command("enable")
+  .description("Authorize locked-screen use with the vault master password in your terminal")
+  .requiredOption("--minutes <minutes>", "Authorization lifetime, 1 to 1440 minutes")
+  .allowExcessArguments(false)
+  .action(async (options) => {
+    const minutes = lockedUseMinutes(options.minutes);
+    const profile = program.opts().profile;
+    validateProfile(profile);
+    if (
+      machineOutput() ||
+      program.opts().input === false ||
+      process.env.BW_NOINTERACTION === "true" ||
+      !process.stdin.isTTY ||
+      !process.stderr.isTTY
+    ) {
+      throw new AkbError(
+        "INPUT_REQUIRED",
+        "Enable locked-screen use in your own interactive terminal.",
+        2,
+      );
+    }
+    await requireLockedUseSupport();
+    requireActiveScreen(await lockedUseScreen());
+    await send("unlock-for-locked-use", {
+      minutes: String(minutes),
+      password: await password(
+        false,
+        `Authorize vault access while the screen is locked (profile ${profile}, ${minutes} min). Vault master password:`,
+      ),
+    });
+  });
+lockedUse
+  .command("revoke")
+  .description("Revoke locked-screen use without ending the ordinary desktop session")
+  .allowExcessArguments(false)
+  .action(() => send("revoke-locked-use"));
 const policy = session.command("policy").description("Persistent per-profile auto-lock policy");
 policy.command("show").action(async () => {
   print({
@@ -466,8 +511,8 @@ unlockHook
   });
 void program.parseAsync().catch((error: unknown) => {
   if (error instanceof CommanderError) {
-    process.exitCode = error.exitCode;
-    if (error.exitCode && program.opts().json) {
+    process.exitCode = process.env.BW_CLEANEXIT ? 0 : error.exitCode;
+    if (error.exitCode && machineOutput()) {
       print(failure(new AkbError("INVALID_ARGUMENT", "Invalid command arguments; see --help.", 2)));
     }
   } else {

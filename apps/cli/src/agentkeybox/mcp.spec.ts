@@ -412,6 +412,25 @@ describe("akb_run", () => {
     },
   );
 
+  const validRunArgs = { command: ["fixture"], env: [{ name: "A", ref: "ref:x" }] };
+  it.each([
+    { input: null },
+    { input: { ...validRunArgs, extra: SECRET } },
+    { input: { ...validRunArgs, env: SECRET } },
+    { input: { ...validRunArgs, env: [] }, code: "INPUT_REQUIRED" },
+    { input: { ...validRunArgs, cwd: "relative" } },
+    { input: { ...validRunArgs, timeout_seconds: 601 } },
+  ])("marks rejected preflight arguments as not started (%#)", async ({ input, code }) => {
+    const d = deps();
+    const response = await result(d, "akb_run", input);
+    expect(response).toMatchObject({
+      isError: true,
+      body: { code: code ?? "INVALID_ARGUMENT", started: false },
+    });
+    expect(JSON.stringify(response)).not.toContain(SECRET);
+    expect(d.run).not.toHaveBeenCalled();
+  });
+
   it("reports a timeout, and cuts very long output", async () => {
     const d = deps({
       run: jest.fn().mockImplementation(async (_c, _s, sinks) => {
@@ -489,13 +508,26 @@ describe("akb_run", () => {
     );
   });
 
-  it("passes a start failure on as a tool error", async () => {
-    const d = deps({
-      run: jest.fn().mockRejectedValue(new AkbError("RUN_FAILED", "Command not found.", 9)),
-    });
+  it("passes a spawn failure on as a tool error with started false", async () => {
+    const d = deps({ run: (command, _specs, sinks) => runWithSecrets(command, {}, sinks) });
     expect(
-      await result(d, "akb_run", { env: [{ name: "A", ref: "ref:x" }], command: ["nope"] }),
-    ).toEqual({ isError: true, body: { code: "RUN_FAILED", message: "Command not found." } });
+      await result(d, "akb_run", { ...validRunArgs, command: ["definitely-not-a-command-akb"] }),
+    ).toEqual({
+      isError: true,
+      body: { code: "RUN_FAILED", message: "Command not found.", started: false },
+    });
+  });
+
+  it("does not claim a command never started when the run fails with an unknown error", async () => {
+    const d = deps({ run: jest.fn().mockRejectedValue(new Error(SECRET)) });
+    const response = await result(d, "akb_run", validRunArgs);
+    expect(response).toEqual({
+      isError: true,
+      body: {
+        code: "INTERNAL_ERROR",
+        message: "Operation failed; no upstream payload was logged.",
+      },
+    });
   });
 });
 

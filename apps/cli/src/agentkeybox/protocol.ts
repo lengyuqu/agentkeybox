@@ -18,6 +18,18 @@ export class AkbError extends Error {
   }
 }
 
+/** Use only when the command is known not to have started. */
+export function beforeRunFailure(error: unknown): AkbError {
+  if (error instanceof AkbError) {
+    return error.startFailure
+      ? error
+      : new AkbError(error.code, error.message, error.exitCode, { started: false });
+  }
+  return new AkbError("INTERNAL_ERROR", "Operation failed; no upstream payload was logged.", 1, {
+    started: false,
+  });
+}
+
 export interface Request {
   operation: string;
   args?: Record<string, string>;

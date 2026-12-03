@@ -301,8 +301,8 @@ printf '%s' api-token | ./akb --profile home item set "id:<条目ID>" --field pu
 - 默认数据目录为 `~/.agentkeybox/profiles/<profile>/bw`，可用 `AKB_HOME` 隔离。每个 profile 的操作串行，避免并发进程覆盖同一个本地数据库。
 - 首次登录或执行 `auth unlock` 后，macOS 把 Bitwarden 会话恢复密钥交给 Keychain，Windows 交给当前用户的 Credential Manager。后续命令可恢复会话。主密码和会话恢复密钥不写入 profile。上游仍维护登录令牌和加密保险库。
 - macOS 更新时配套安装 `akb` 和 `akb-keychain`。如果 Keychain 仍将会话访问权限绑定到旧助手，运行一次 `akb auth unlock` 把新会话绑定到当前助手。
-- 锁屏、切换用户或状态无法确认时，AKB 拒绝读取；返回结果前会再次检查。Windows 还会拒绝会话已断开和没有交互桌面的调用。手动 `auth lock` 或 `auth logout` 先持久化撤销状态，再移除已保存的密钥；删除失败会报错，不会默默宣称成功，旧会话也不会被后续命令恢复。可以另外设置时间上限（见下）。系统凭据存储不可访问时，分别返回 `KEYCHAIN_UNAVAILABLE` 或 `CREDENTIAL_STORE_UNAVAILABLE`。操作系统用户仍是信任边界。
-- Windows 和 macOS 默认不设时间上限，会话一直保留到桌面锁屏或手动锁定。想让它更早结束，可以设置上限：
+- 默认锁屏时拒绝访问保险库；只有明确授权的当前桌面锁屏会话例外（见下）。切换用户、断开会话、没有交互桌面或无法确认状态时，锁屏授权不会放行。返回凭据前会再次检查。手动 `auth lock` 或 `auth logout` 先持久化撤销状态，再移除已保存的密钥；删除失败会报错，不会默默宣称成功，旧会话也不会被后续命令恢复。系统凭据存储不可访问时，分别返回 `KEYCHAIN_UNAVAILABLE` 或 `CREDENTIAL_STORE_UNAVAILABLE`。操作系统用户仍是信任边界。
+- Windows 和 macOS 默认不设普通会话超时；桌面锁屏期间即使恢复密钥仍在系统凭据存储中，默认也不能使用。想让普通会话更早结束，可以设置上限：
 
   ```bash
   ./akb --profile home session policy set --idle 30m --max 12h
@@ -314,6 +314,24 @@ printf '%s' api-token | ./akb --profile home item set "id:<条目ID>" --field pu
 
 - 上述计时放在 profile 目录的 `session-state.json`（只有两个时间戳，没有密钥），上限放在 `session-policy.json`。设上限之前就已解锁的会话没有起始时间，会被当作已到期，需要再解锁一次；这样比猜一个起始时间安全。同一系统用户能改写这两个文件，所以它是节制 agent 使用的时间窗，不是对抗本机攻击者的措施。
 - 每次保险库读取都先在线同步；同步失败时不返回缓存凭据。状态查询不强制同步。
+
+### 手动授权锁屏期间使用
+
+在 **Windows 本地交互桌面**已解锁时，用自己的终端执行（RDP 不支持授予或使用锁屏权限）：
+
+```bash
+akb --profile home session locked-use enable --minutes 120
+akb --profile home status
+akb --profile home session locked-use revoke
+```
+
+- `enable` 会在终端中显示 profile 和时长，然后要求重新输入保险库主密码，即使保险库已解锁。不弹窗、不触发 UAC，不接受密码参数、环境变量、管道输入或 `--no-input`。MCP/Agent 没有申请或批准该授权的工具，现有 `unlock-hook` 也不参与。
+- 期限为 1–1440 分钟，不会随使用延长。权限只适用于这次解锁、这个 profile 和当前操作系统登录会话，仍受普通会话的 `--idle` / `--max` 限制，以先到者为准。锁屏期间照常执行该 profile 原本允许的保险库操作（含 MCP）；`status` 仍会报告 `screen_state: "locked"`。到期后如果普通会话还有效，可以回到已解锁桌面继续用。
+- `revoke` 只撤销锁屏权限，不锁定普通会话。解锁桌面后执行 `auth lock`、`auth logout` 或再次 `auth unlock` 也会清除它。退出操作系统登录会话后，原授权不能恢复。
+- macOS 正式构建默认关闭；预览助手需用 `-D AKB_ENABLE_LOCKED_USE_PREVIEW` 构建，待真机确认锁屏识别和 Keychain 行为后再启用。无法确认会话状态、或 Keychain 不可访问时，不放行。Linux 不支持此命令。
+- 这是对 AKB 正常接口的授权控制，**不是同一操作系统账号内的安全隔离**。不要把桌面账号的任意程序执行权限交给不信任的 Agent，并依赖这项功能阻止它访问保险库。撤销或到期会阻止后续访问，不会收回已经交给子进程的凭据，也不会终止已启动的命令。
+
+**真机验收**：用临时保险库和独立 profile。从本地桌面启动一个延时的 `status` / `item find` 调用，在执行前手动锁屏；先验证未授权时拒绝，再授予 1 分钟，验证锁屏期间可用、`screen_state` 仍为 `locked`、到期后拒绝。重新授权后分别验证：`revoke` 或退出登录后不能再用原授权；切走时原会话不能访问；Windows 的 RDP 会话不能使用本地锁屏授权。macOS 还需确认正常读写 Keychain 不弹认证对话框，且 Keychain 锁定时拒绝访问。
 
 ### Linux 会话存储
 

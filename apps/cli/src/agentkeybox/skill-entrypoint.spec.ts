@@ -20,12 +20,19 @@ it("uses the installed CLI's version and command help from an unrelated project"
       windows ? "@echo off\r\necho PATH %*\r\n" : '#!/bin/sh\necho "PATH $*"\n',
       { mode: 0o700 },
     );
+    // Give Windows two distinct executable matches even on hosts with no AKB installed.
+    const fallback = join(root, "second-install");
+    mkdirSync(fallback);
+    if (windows) {
+      // Only the first match is executed; the second file just makes discovery return an array.
+      writeFileSync(join(fallback, "akb.exe"), "unused executable candidate");
+    }
     const output = execFileSync(
       windows ? "powershell.exe" : "/bin/sh",
       windows ? ["-NoProfile", "-Command", snippet] : ["-c", snippet],
       {
         cwd,
-        env: { ...process.env, PATH: bin + delimiter + process.env.PATH },
+        env: { ...process.env, PATH: [bin, fallback, process.env.PATH].join(delimiter) },
         encoding: "utf8",
       },
     );
