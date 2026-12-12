@@ -829,7 +829,7 @@ export class Backend {
           s.twoFactorService,
           s.syncService,
           s.keyConnectorService,
-          () => s.logout(),
+          s.logoutService,
           s.ssoUrlService,
           s.i18nService,
           s.masterPasswordService,
@@ -858,8 +858,9 @@ export class Backend {
         }
         // Login responses contain the session key. Never forward them or upstream errors.
         if (!result.success) {
-          if (await firstValueFrom(s.accountService.activeAccount$)) {
-            await s.logout();
+          const account = await firstValueFrom(s.accountService.activeAccount$);
+          if (account) {
+            await s.logoutService.logout(account.id, "loginFailed");
           }
           delete process.env.BW_SESSION;
           throw new AkbError(
@@ -891,7 +892,7 @@ export class Backend {
           s.keyConnectorService,
           s.environmentService,
           s.organizationApiService,
-          () => s.logout(),
+          s.logoutService,
           s.i18nService,
           s.encryptedMigrator,
           s.unlockService,
@@ -913,13 +914,15 @@ export class Backend {
       case "lock":
         await this.lock();
         return this.status();
-      case "logout":
-        if (await firstValueFrom(s.accountService.activeAccount$)) {
-          await s.logout();
+      case "logout": {
+        const account = await firstValueFrom(s.accountService.activeAccount$);
+        if (account) {
+          await s.logoutService.logout(account.id, "userInitiated");
         }
         delete process.env.BW_SESSION;
         this.unlockedAt = this.accessedAt = 0;
         return this.status();
+      }
     }
     if (!VAULT_ACCESS.includes(request.operation)) {
       throw new AkbError("INVALID_OPERATION", "Unsupported operation.", 2);

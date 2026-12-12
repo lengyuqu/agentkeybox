@@ -3,6 +3,7 @@ import { of } from "rxjs";
 import { AuthenticationStatus } from "@bitwarden/common/auth/enums/authentication-status";
 
 import { LockCommand } from "../auth/commands/lock.command";
+import { LoginCommand } from "../auth/commands/login.command";
 import type { ServiceContainer } from "../service-container/service-container";
 
 import { Backend } from "./backend";
@@ -13,19 +14,71 @@ jest.mock("../auth/commands/login.command", () => ({ LoginCommand: jest.fn() }))
 jest.mock("../key-management/commands/unlock.command", () => ({ UnlockCommand: jest.fn() }));
 jest.mock("../platform/commands/config.command", () => ({ ConfigCommand: jest.fn() }));
 
-function fixture() {
+function fixture(activeAccount: { id: string } | null = { id: "test" }) {
   const sync = jest.fn().mockResolvedValue(true);
+  const logout = jest.fn().mockResolvedValue(undefined);
   const status = jest.fn().mockResolvedValue(AuthenticationStatus.Unlocked);
   const services = {
     authService: { getAuthStatus: status },
-    accountService: { activeAccount$: of({ id: "test" }) },
-    environmentService: { environment$: of({ getUrls: () => ({}) }) },
+    accountService: { activeAccount$: of(activeAccount) },
+    logoutService: { logout },
+    environmentService: { environment$: of({ getUrls: () => ({ base: "https://fixture.test" }) }) },
     syncService: { fullSync: sync, getLastSync: jest.fn() },
     stateProvider: { getUser: () => ({ state$: of({}) }) },
   } as unknown as ServiceContainer;
   const screen = jest.fn<Promise<ScreenState>, []>().mockResolvedValue("unlocked");
-  return { backend: new Backend(services, null, null, screen), screen, sync, status };
+  return { backend: new Backend(services, null, null, screen), screen, sync, status, logout };
 }
+
+describe("account cleanup", () => {
+  it("logs out the active account and resets session timing", async () => {
+    const { backend, status, logout } = fixture();
+    status
+      .mockResolvedValueOnce(AuthenticationStatus.Unlocked)
+      .mockResolvedValue(AuthenticationStatus.LoggedOut);
+    backend.restoreSessionState({ unlocked_at: Date.now(), accessed_at: Date.now() });
+    backend.setPolicy({ idle_ms: 60_000, max_ms: null });
+    await expect(backend.dispatch({ operation: "logout" })).resolves.toMatchObject({
+      status: "unauthenticated",
+      expires_at: null,
+    });
+    expect(logout).toHaveBeenCalledWith("test", "userInitiated");
+  });
+
+  it("keeps logout idempotent when no account is active", async () => {
+    const { backend, status, logout } = fixture(null);
+    status.mockResolvedValue(AuthenticationStatus.LoggedOut);
+    await expect(backend.dispatch({ operation: "logout" })).resolves.toMatchObject({
+      status: "unauthenticated",
+    });
+    expect(logout).not.toHaveBeenCalled();
+  });
+
+  it.each([null, { id: "partial" }])(
+    "only cleans up an established account after failed login (%j)",
+    async (account) => {
+      const { backend, status, logout } = fixture(account);
+      status.mockResolvedValue(AuthenticationStatus.LoggedOut);
+      jest.mocked(LoginCommand).mockImplementationOnce(
+        () =>
+          ({
+            run: jest.fn().mockResolvedValue({ success: false }),
+          }) as unknown as LoginCommand,
+      );
+      await expect(
+        backend.dispatch({
+          operation: "login",
+          args: { email: "fixture@example.test", password: "fixture" },
+        }),
+      ).rejects.toMatchObject({ code: "LOGIN_FAILED" });
+      if (account) {
+        expect(logout).toHaveBeenCalledWith(account.id, "loginFailed");
+      } else {
+        expect(logout).not.toHaveBeenCalled();
+      }
+    },
+  );
+});
 
 describe("screen-locked vault requests", () => {
   it("blocks a warm vault while locked, then resumes on screen unlock", async () => {

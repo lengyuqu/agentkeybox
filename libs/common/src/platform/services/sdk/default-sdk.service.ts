@@ -1,16 +1,19 @@
 import {
   combineLatest,
   concatMap,
+  defer,
   Observable,
+  Subject,
   share,
   shareReplay,
   ReplaySubject,
   timer,
   map,
   distinctUntilChanged,
-  tap,
+  finalize,
   switchMap,
   catchError,
+  takeUntil,
   takeWhile,
   throwIfEmpty,
   firstValueFrom,
@@ -87,6 +90,7 @@ const CRYPTO_TRACK = "Crypto";
 
 export class DefaultSdkService implements SdkService {
   private sdkClientCache = new Map<UserId, Observable<Rc<PasswordManagerClient>>>();
+  private readonly loggedOut$ = new Subject<UserId>();
 
   client$ = this.environmentService.environment$.pipe(
     concatMap(async (env) => {
@@ -128,7 +132,9 @@ export class DefaultSdkService implements SdkService {
   ) {}
 
   userClient$(userId: UserId): Observable<Rc<PasswordManagerClient>> {
-    return this.internalClient$(userId).pipe(
+    // Resolve the cache on subscription so a previous stream cannot reconnect
+    // outside the cache after logout or the idle grace period.
+    return defer(() => this.internalClient$(userId)).pipe(
       takeWhile((client) => client !== undefined, false),
       // Filter out clients that have been marked for disposal. This can happen in the
       // race window where `internalClient$`'s `combineLatest` re-emits (e.g. during
@@ -156,7 +162,10 @@ export class DefaultSdkService implements SdkService {
 
   async lock(userId: UserId): Promise<void> {}
 
-  logout(userId: UserId): void {}
+  logout(userId: UserId): void {
+    this.sdkClientCache.delete(userId);
+    this.loggedOut$.next(userId);
+  }
 
   async setFlags(userId: UserId, flags: Map<string, boolean>): Promise<void> {}
 
@@ -225,6 +234,9 @@ export class DefaultSdkService implements SdkService {
 
               const settings = await this.toSettings(env);
               const managedSettings = await firstValueFrom(this.managedSettingsService.client$);
+              if (subscriber.closed) {
+                return undefined;
+              }
 
               const createMeasurement = this.logService.startMeasurement(
                 LIFETIME_TRACK_GROUP,
@@ -237,29 +249,42 @@ export class DefaultSdkService implements SdkService {
                 managedSettings,
               );
               createMeasurement.finish();
-              await this.initializeClient(userId, client);
-
-              // Returns a locked SDK client, if any of these values are missing
-              if (kdfParams == null || accountCryptographicState == null || userKey == null) {
+              try {
+                if (!subscriber.closed) {
+                  await this.initializeClient(userId, client);
+                }
+                // Missing key material leaves the SDK client locked.
+                if (
+                  !subscriber.closed &&
+                  kdfParams != null &&
+                  accountCryptographicState != null &&
+                  userKey != null
+                ) {
+                  await this.initializeClientCrypto(
+                    userId,
+                    client,
+                    account,
+                    kdfParams.toSdkConfig(),
+                    accountCryptographicState,
+                    orgKeys,
+                    v2UpgradeToken,
+                  );
+                }
                 return client;
+              } catch (error) {
+                client.free();
+                throw error;
               }
-
-              await this.initializeClientCrypto(
-                userId,
-                client,
-                account,
-                kdfParams.toSdkConfig(),
-                accountCryptographicState,
-                orgKeys,
-                v2UpgradeToken,
-              );
-
-              return client;
             };
 
             let client: Rc<PasswordManagerClient> | undefined;
             createAndInitializeClient()
               .then((c) => {
+                // Teardown may already have run while the factory or crypto was pending.
+                if (subscriber.closed) {
+                  c?.free();
+                  return;
+                }
                 client = c === undefined ? undefined : new Rc(c);
 
                 subscriber.next(client);
@@ -284,7 +309,13 @@ export class DefaultSdkService implements SdkService {
           });
         },
       ),
-      tap({ finalize: () => this.sdkClientCache.delete(userId) }),
+      // End the shared source even while the idle reset timer is pending.
+      takeUntil(this.loggedOut$.pipe(filter((id) => id === userId))),
+      finalize(() => {
+        if (this.sdkClientCache.get(userId) === client$) {
+          this.sdkClientCache.delete(userId);
+        }
+      }),
       share({
         connector: () => new ReplaySubject(1),
         resetOnRefCountZero: () => timer(1000),

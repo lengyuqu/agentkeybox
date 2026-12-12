@@ -23,7 +23,7 @@ $:
         - name: auth-tests
           script: npm run test:akb:auth
         - name: unit-tests
-          script: npm test --workspace @bitwarden/cli -- --runInBand src/agentkeybox
+          script: npm test --workspace @bitwarden/cli -- --runInBand src/agentkeybox src/auth src/key-management src/service-container
         - name: build
           script: |
             npm run build:akb --workspace @bitwarden/cli
@@ -44,7 +44,7 @@ $:
         - name: auth-tests
           script: npm run test:akb:auth
         - name: unit-tests
-          script: npm test --workspace @bitwarden/cli -- --runInBand src/agentkeybox
+          script: npm test --workspace @bitwarden/cli -- --runInBand src/agentkeybox src/auth src/key-management src/service-container
         - name: build
           script: |
             npm run build:akb --workspace @bitwarden/cli

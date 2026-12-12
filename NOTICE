@@ -12,6 +12,9 @@ licenses; see package.json and the bundled license files.
 
 The password prelogin fix is backported from Bitwarden clients PR #23455,
 commit b2bede02600032caa69782960bdacbc458039878 (cli-v2026.11.2).
+The CLI logout service is adapted from Bitwarden clients PR #24285,
+commit b52213eeebe62bba3d84abe8ba65d84870c18680. The SDK dependency
+is pinned to @bitwarden/sdk-internal 0.2.0-main.1277 (GPL-3.0).
 
 Excluded commercial modules
 ---------------------------

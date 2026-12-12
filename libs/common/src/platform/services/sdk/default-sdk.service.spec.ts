@@ -159,6 +159,81 @@ describe("DefaultSdkService", () => {
           expect(sdkClientFactory.createSdkClient).toHaveBeenCalled();
         });
 
+        it("completes on explicit logout and never replays the old client", async () => {
+          const tracker = new ObservableTracker(service.userClient$(userId), false);
+          await tracker.pauseUntilReceived(1);
+          const old = tracker.emissions[0];
+          service.logout(userId);
+          expect(old.isMarkedForDisposal).toBe(true);
+          expect(mockClient.free).toHaveBeenCalledTimes(1);
+          await tracker.expectCompletion();
+          service.logout(userId);
+          expect(mockClient.free).toHaveBeenCalledTimes(1);
+
+          const replacement = createMockClient();
+          sdkClientFactory.createSdkClient.mockResolvedValue(replacement);
+          const next = await firstValueFrom(service.userClient$(userId));
+          expect(next).not.toBe(old);
+          service.logout(userId);
+          expect(replacement.free).toHaveBeenCalledTimes(1);
+        });
+
+        it("waits for existing references but refuses new ones after logout", async () => {
+          const tracker = new ObservableTracker(service.userClient$(userId), false);
+          await tracker.pauseUntilReceived(1);
+          const client = tracker.emissions[0];
+          {
+            using reference = client.take();
+            service.logout(userId);
+            expect(reference.value).toBe(mockClient);
+            expect(() => client.take()).toThrow();
+            expect(mockClient.free).not.toHaveBeenCalled();
+          }
+          expect(mockClient.free).toHaveBeenCalledTimes(1);
+        });
+
+        it("keeps the cached client when another account logs out", async () => {
+          const tracker = new ObservableTracker(service.userClient$(userId), false);
+          await tracker.pauseUntilReceived(1);
+          service.logout(Utils.newGuid() as UserId);
+          expect(tracker.emissions[0].isMarkedForDisposal).toBe(false);
+          expect(mockClient.free).not.toHaveBeenCalled();
+          service.logout(userId);
+          await tracker.expectCompletion();
+        });
+
+        it("frees a client when initializing it fails and allows a fresh attempt", async () => {
+          mockClient.platform.mockImplementationOnce(() => {
+            throw new Error("initialization failed");
+          });
+          await expect(firstValueFrom(service.userClient$(userId))).rejects.toThrow(
+            "initialization failed",
+          );
+          expect(mockClient.free).toHaveBeenCalledTimes(1);
+          const replacement = createMockClient();
+          sdkClientFactory.createSdkClient.mockResolvedValue(replacement);
+          await expect(firstValueFrom(service.userClient$(userId))).resolves.toBeDefined();
+          service.logout(userId);
+          expect(replacement.free).toHaveBeenCalledTimes(1);
+        });
+
+        it("frees a client whose initialization completes after logout", async () => {
+          let finish!: (client: PasswordManagerClient) => void;
+          sdkClientFactory.createSdkClient.mockReturnValue(
+            new Promise((resolve) => (finish = resolve)),
+          );
+          const next = jest.fn();
+          const error = jest.fn();
+          service.userClient$(userId).subscribe({ next, error });
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          service.logout(userId);
+          finish(mockClient);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          expect(next).not.toHaveBeenCalled();
+          expect(error).toHaveBeenCalledTimes(1);
+          expect(mockClient.free).toHaveBeenCalledTimes(1);
+        });
+
         it("creates the SDK client with the app ID as the device identifier", async () => {
           await firstValueFrom(service.userClient$(userId));
 

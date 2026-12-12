@@ -2,7 +2,15 @@
 
 基线：Bitwarden clients `cli-v2026.11.0` / `28b247ac34877882aaef4faea082a9f3bb201114`。
 
-从 `cli-v2026.11.2` 单独移植了 [密码预登录修复 #23455](https://github.com/bitwarden/clients/commit/b2bede02600032caa69782960bdacbc458039878)。预登录服务一次确定 KDF 参数和盐值，登录策略直接使用这组数据，派生主密钥成功或失败后均清理缓存。用 `npm run test:akb:auth` 验证预登录和登录策略。其余模块和 SDK 仍以原基线为准。
+从 `cli-v2026.11.2` 选择性移植以下改动，保留上述 CLI 基线。
+
+- [密码预登录修复 #23455](https://github.com/bitwarden/clients/commit/b2bede02600032caa69782960bdacbc458039878) 使预登录服务一次确定 KDF 参数和盐值，登录策略直接使用这组数据，派生主密钥成功或失败后均清理缓存。
+- [CLI 登出服务 #24285](https://github.com/bitwarden/clients/commit/b52213eeebe62bba3d84abe8ba65d84870c18680) 统一手动登出、锁定失败后转登出、服务端要求登出等路径。保留当前 Key Connector 接口。AKB 只对已建立的账户执行登录失败清理，未登录时重复登出仍成功。
+- [SDK 依赖更新 #25192](https://github.com/bitwarden/clients/pull/25192) 将 `@bitwarden/sdk-internal` 固定为 `0.2.0-main.1277`。
+
+本地适配还实现了 `DefaultSdkService.logout(userId)`。登出立即移除该用户的缓存并结束共享订阅，已有引用释放后再销毁客户端。异步初始化结束时若订阅已关闭，释放迟到的客户端。普通退订仍保留一秒复用窗口。
+
+用 `npm run test:akb:auth` 验证预登录、登录策略和 SDK 生命周期。用 `npm test --workspace @bitwarden/cli -- --runInBand` 验证 CLI，再构建 AKB 并用临时 Vaultwarden 运行 `node apps/cli/scripts/agentkeybox-e2e.mjs`。
 
 | 能力              | 复用模块                                                                                             | MVP 调用方式                                                                |
 | ----------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
