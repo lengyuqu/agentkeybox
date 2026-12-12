@@ -21,6 +21,7 @@
     "lint:rust:fix": "node scripts/lint-rust.mjs --fix",
     "prettier": "prettier --cache --write .",
     "test": "jest",
+    "test:akb:auth": "jest --config libs/common/jest.config.js --runInBand src/auth/password-prelogin && jest --config libs/auth/jest.config.js --runInBand src/common/login-strategies/login.strategy.spec.ts src/common/login-strategies/password-login.strategy.spec.ts src/common/services/login-strategies/login-strategy.service.spec.ts",
     "test:watch": "jest --clearCache && jest --watch",
     "test:watch:all": "jest --watchAll",
     "test:e2e:web": "npm run test:web --workspace @bitwarden/e2e --",

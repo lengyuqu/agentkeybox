@@ -2,9 +2,11 @@
 
 基线：Bitwarden clients `cli-v2026.11.0` / `28b247ac34877882aaef4faea082a9f3bb201114`。
 
+从 `cli-v2026.11.2` 单独移植了 [密码预登录修复 #23455](https://github.com/bitwarden/clients/commit/b2bede02600032caa69782960bdacbc458039878)。预登录服务一次确定 KDF 参数和盐值，登录策略直接使用这组数据，派生主密钥成功或失败后均清理缓存。用 `npm run test:akb:auth` 验证预登录和登录策略。其余模块和 SDK 仍以原基线为准。
+
 | 能力              | 复用模块                                                                                             | MVP 调用方式                                                                |
 | ----------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| 初始化/依赖装配   | `apps/cli/src/service-container/service-container.ts`                                                | macOS/Windows 每条命令初始化一次，Linux 每服务进程一次                      |
+| 初始化/依赖装配   | `apps/cli/src/service-container/service-container.ts`                                                | 各平台都在前台按命令初始化服务容器                                          |
 | 服务器地址        | `apps/cli/src/platform/commands/config.command.ts`                                                   | `ConfigCommand.run`，禁止登录后改服务器                                     |
 | 密码登录/二次验证 | `apps/cli/src/auth/commands/login.command.ts`                                                        | `LoginCommand.run`，始终非交互，丢弃包含 session 的响应                     |
 | 登录策略          | `libs/auth/src/common/`                                                                              | 通过服务容器复用，不重新实现认证协议                                        |
@@ -28,7 +30,7 @@
 - `one-shot.ts`、`session-store.ts`：macOS 和 Windows 复用前台执行、按 profile 串行、系统凭据恢复的流程。
 - `keychain.swift`、`windows-credentials.c`：系统凭据读写，Windows 助手也检查交互桌面和 profile 权限。
 - `profile.ts`：解析并校验 profile 私有目录。全平台每个命令都在本进程内直接打开它，没有常驻服务，也没有本地套接字（原 `transport.ts` 已删除）。
-- `backend.ts`：认证/锁定状态、超时策略、同步、条目读取，以及写入、删除、恢复、通行密钥各操作。
+- `backend.ts`：认证/锁定状态、超时策略、同步、条目读取，以及写入、删除、恢复、通行密钥各操作。MCP 分页每次仍在线同步。只按文件夹或条目状态筛选时，先按 ID 分页再解密当页。按网址、用途或文本搜索时，先解密候选条目并匹配，再分页。
 - `protocol.ts`：稳定响应、错误码、精确引用、字段映射和 `run` 的密钥规格解析。
 - `write.ts`：新建登录和改字段的参数校验、请求构造、冲突和失败的分类。
 - `run.ts`、`redact.ts`：不经 shell 启动命令并注入值；输出经过滤，值被替换为 `[REDACTED:名称]`。

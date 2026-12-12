@@ -13,7 +13,7 @@ AgentKeybox（`akb`）让 AI agent 使用你已经在跑的 [Vaultwarden](https:
 
 - **Agent 选择用哪一条。** 它看到名称、用户名、文件夹和用途。
 - **需要密钥的程序收到值。** `akb run` 把值放进该进程的环境变量。命令直接启动，值留在对话外面。
-- **解锁由人完成。** 主密码在你自己的终端里输入。桌面锁屏、空闲超时或总时长到期后，这次会话结束，agent 等你再次解锁。
+- **解锁由人完成。** 主密码在你自己的终端里输入。桌面锁屏时，默认暂停保险库访问。解锁桌面后，有效会话可继续使用。空闲或总时长超限后，需要重新解锁保险库。
 
 保险库仍在你的服务器上。这台机器只保留加密缓存，会话密钥放在操作系统的凭据存储里。内置的 [MCP](#面向-agent-框架的-mcp-服务) 服务让 Cursor、Claude Code 等客户端走同一条边界：可以查找、注入、签署通行密钥，秘密字段留在本机进程里。
 
@@ -43,7 +43,7 @@ AgentKeybox（`akb`）让 AI agent 使用你已经在跑的 [Vaultwarden](https:
 | **TOTP / 二次验证**            | 从保险库的 TOTP 种子生成一次性验证码；`#totp` 注入时自动等待有效窗口                                                                                                                                                             |
 | **SSH 密钥**                   | 生成 Ed25519 密钥对或导入已有私钥；轮换密钥；多行私钥整体注入环境变量                                                                                                                                                            |
 | **通行密钥（FIDO2/WebAuthn）** | `passkey assert` 登录、`passkey create` 注册——私钥始终留在保险库里                                                                                                                                                               |
-| **会话与锁屏门控**             | 会话恢复密钥存入 macOS Keychain、Windows 凭据管理器或 Linux Secret Service（无图形界面的 Linux 退化为私有 0600 文件，`status` 会如实报告）。macOS、Windows 和 Linux 本地图形会话在锁屏时拒绝读取。SSH、TTY 和无图形界面的 Linux 没有锁屏，只受空闲和总时长限制 |
+| **会话与锁屏门控**             | 会话恢复密钥存入 macOS Keychain、Windows 凭据管理器或 Linux Secret Service（无图形界面的 Linux 退化为私有 0600 文件，`status` 会如实报告）。macOS、Windows 和 Linux 本地图形会话在锁屏时默认拒绝读取。SSH、TTY 和无图形界面的 Linux 没有锁屏，只受空闲和总时长限制 |
 | **可配置解锁提示**             | `session unlock-hook` 在命令发现保险库锁着时执行你指定的命令（桌面通知、终端），不经过 shell，也拿不到凭据                                                                                                                       |
 | **API Key 登录**               | `auth login --apikey` 用于无人值守主机；client_secret 只从标准输入读                                                                                                                                                             |
 | **审计日志**                   | JSON 行格式的 `audit.log` 记录哪个引用在何时被哪条命令使用——不含任何值                                                                                                                                                           |
@@ -135,7 +135,7 @@ akb --profile home run \
 AgentKeybox 的设计目标：
 
 - 让凭据值不进入 agent 的上下文、对话记录和日志。agent 只引用 `ref:github/ci`，值只在子进程里存在。
-- 会话恢复密钥存入 macOS Keychain、Windows 凭据管理器或 Linux Secret Service；锁屏或会话断开时拒绝读取。这条限制适用于 macOS、Windows 和 Linux 本地图形会话。SSH、TTY 和无图形界面的 Linux 没有锁屏，只受会话时长限制。headless Linux 没有 Secret Service 时，会话密钥退化为 profile 目录下的私有 `0600` 文件——这是明确的降级，`status` 会以 `session_store: file` 报告。
+- 会话恢复密钥存入 macOS Keychain、Windows 凭据管理器或 Linux Secret Service；macOS、Windows 和 Linux 本地图形会话默认在锁屏或会话断开时拒绝读取。在支持的 Windows 和 Linux 本地桌面上，你可以[手动授权锁屏期间使用](AGENTKEYBOX.md#手动授权锁屏期间使用)，授权仍受会话时限约束。macOS 正式构建关闭了这项功能。SSH、TTY 和无图形界面的 Linux 没有锁屏，只受会话时长限制。headless Linux 没有 Secret Service 时，会话密钥退化为 profile 目录下的私有 `0600` 文件——这是明确的降级，`status` 会以 `session_store: file` 报告。
 - 可选地，在命令发现保险库锁着时执行你配置的 `session unlock-hook`，提醒人来解锁——hook 不经过 shell，也拿不到凭据。
 - 记录不含值的审计日志（POSIX 下 0600）：谁在什么时候用了哪个引用。
 - 只做软删除：agent 可以把条目移进回收站，但永远无法永久销毁数据。

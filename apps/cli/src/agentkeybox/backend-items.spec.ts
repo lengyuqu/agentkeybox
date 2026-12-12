@@ -75,6 +75,49 @@ it("decrypts only the requested ID after an online sync", async () => {
   expect(decrypt.mock.calls.map(([record]) => record.id)).toEqual(["one"]);
 });
 
+it("decrypts only the requested page after folder, trash and partial checks", async () => {
+  const { backend, sync, decrypt } = fixture({
+    z: item("z"),
+    b: item("b"),
+    a: item("a"),
+    c: Object.assign(item("c"), { deletedDate: new Date() }),
+    d: Object.assign(item("d"), { isPartial: true }),
+    e: Object.assign(item("e"), { folderId: "another" }),
+    f: item("f"),
+  });
+  const args = { limit: "2", cursor: "a", unfiled: "1" };
+  await expect(backend.dispatch({ operation: "list", args })).resolves.toMatchObject({
+    items: [{ id: "b" }, { id: "f" }],
+    next_cursor: "f",
+  });
+  expect(decrypt.mock.calls.map(([record]) => record.id)).toEqual(["b", "f"]);
+  await expect(
+    backend.dispatch({ operation: "list", args: { ...args, cursor: "f" } }),
+  ).resolves.toMatchObject({ items: [{ id: "z" }], next_cursor: null });
+  expect(decrypt.mock.calls.map(([record]) => record.id)).toEqual(["b", "f", "z"]);
+  expect(sync).toHaveBeenCalledTimes(2);
+});
+
+it("bounds decryption by the page size and fails closed on a requested decryption error", async () => {
+  const records = Object.fromEntries(
+    Array.from({ length: 1000 }, (_, index) => {
+      const id = String(index).padStart(4, "0");
+      return [id, item(id)];
+    }),
+  );
+  const { backend, decrypt } = fixture(records);
+  await expect(
+    backend.dispatch({ operation: "list", args: { limit: "50" } }),
+  ).resolves.toMatchObject({ next_cursor: "0049" });
+  expect(decrypt).toHaveBeenCalledTimes(50);
+
+  decrypt.mockRejectedValueOnce(new Error("fixture"));
+  await expect(
+    backend.dispatch({ operation: "list", args: { limit: "50", cursor: "0049" } }),
+  ).rejects.toMatchObject({ code: "DECRYPT_FAILED" });
+  expect(decrypt.mock.calls[50][0].id).toBe("0050");
+});
+
 it("pages matching IDs in stable order after filtering and tolerates a removed cursor item", async () => {
   const { backend, state } = fixture({
     z: item("z"),

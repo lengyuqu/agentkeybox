@@ -10,6 +10,9 @@ The GPL build is based on Bitwarden clients
 notices are retained. Other third-party components may carry their own
 licenses; see package.json and the bundled license files.
 
+The password prelogin fix is backported from Bitwarden clients PR #23455,
+commit b2bede02600032caa69782960bdacbc458039878 (cli-v2026.11.2).
+
 Excluded commercial modules
 ---------------------------
 Upstream also ships a separately licensed set of commercial modules under

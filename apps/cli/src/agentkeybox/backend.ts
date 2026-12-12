@@ -108,6 +108,15 @@ function exactItemIds(refs: string[]): string[] | undefined {
     : undefined;
 }
 
+/** Use the same immutable ID ordering whether paging encrypted records or filtered metadata. */
+function pageById<T extends { id: string }>(entries: T[], limit: number, cursor?: string) {
+  const ordered = entries
+    .filter((entry) => cursor === undefined || entry.id > cursor)
+    .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  const items = ordered.slice(0, limit);
+  return { items, next_cursor: ordered.length > limit ? items[items.length - 1].id : null };
+}
+
 /** One instance per process/profile: upstream secure storage uses process.env.BW_SESSION. */
 export class Backend {
   private unlockedAt = 0;
@@ -194,9 +203,11 @@ export class Backend {
     userId: UserId,
     trashed = false,
     ids?: readonly string[],
-    folderIds?: ReadonlySet<string | null>,
   ): Promise<CipherView[]> {
-    const records = await this.loadRecords(userId, trashed, ids, folderIds);
+    return this.decryptRecords(await this.loadRecords(userId, trashed, ids), userId);
+  }
+
+  private async decryptRecords(records: Cipher[], userId: UserId): Promise<CipherView[]> {
     const items: CipherView[] = [];
     try {
       for (const record of records) {
@@ -1127,26 +1138,21 @@ export class Backend {
         await this.moveItems(moveRefs, folderId ?? null, folders, account.id, targets),
       );
     }
-    const directRef =
-      doomed ??
-      passkey?.ref ??
-      registration?.ref ??
-      change?.ref ??
-      (["show", "get"].includes(request.operation) ? a.ref : undefined);
-    const refs = secretSpecs?.map((spec) => spec.ref) ?? (directRef ? [directRef] : []);
-    const ids = exactItemIds(refs);
-    const folderIds =
-      request.operation === "list" && folderId !== undefined
-        ? recursive
-          ? folderTreeIds(folders!, selectedFolder!)
-          : new Set([folderId])
-        : undefined;
-    const items =
-      request.operation === "discard"
-        ? []
-        : await this.loadItems(account.id, trashed, ids, folderIds);
-    let result: unknown;
     if (request.operation === "list") {
+      const folderIds =
+        folderId === undefined
+          ? undefined
+          : recursive
+            ? folderTreeIds(folders!, selectedFolder!)
+            : new Set([folderId]);
+      const records = await this.loadRecords(account.id, trashed, undefined, folderIds);
+      // URL, purpose and text matches require decrypted fields. All other filters
+      // have already been applied, so unrelated pages can stay encrypted.
+      const page =
+        a.limit !== undefined && !url && purposeFilter === undefined && !a.search
+          ? pageById(records, Number(a.limit), a.cursor)
+          : undefined;
+      const items = await this.decryptRecords(page?.items ?? records, account.id);
       // Upstream's matcher applies the vault's equivalent-domain and URI match rules. It is
       // given our explicitly decrypted items rather than its list cache (see above).
       const matched = url ? await s.cipherService.filterCiphersForUrl(items, url) : items;
@@ -1167,21 +1173,26 @@ export class Backend {
                 v?.toLowerCase().includes(a.search.toLowerCase()),
               )),
         );
-      if (a.limit !== undefined) {
-        // Compare immutable IDs with the same ordering for sorting and seeking.
-        const limit = Number(a.limit);
-        const ordered = entries
-          .filter((entry) => a.cursor === undefined || entry.id > a.cursor)
-          .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
-        const page = ordered.slice(0, limit);
-        result = {
-          items: page,
-          next_cursor: ordered.length > limit ? page[page.length - 1].id : null,
-        };
-      } else {
-        result = entries;
+      if (page) {
+        return this.finishAccess({ items: entries, next_cursor: page.next_cursor });
       }
-    } else if (doomed) {
+      return this.finishAccess(
+        a.limit === undefined ? entries : pageById(entries, Number(a.limit), a.cursor),
+      );
+    }
+    const directRef =
+      doomed ??
+      passkey?.ref ??
+      registration?.ref ??
+      change?.ref ??
+      (["show", "get"].includes(request.operation) ? a.ref : undefined);
+    const refs = secretSpecs?.map((spec) => spec.ref) ?? (directRef ? [directRef] : []);
+    const items =
+      request.operation === "discard"
+        ? []
+        : await this.loadItems(account.id, false, exactItemIds(refs));
+    let result: unknown;
+    if (doomed) {
       result = await this.remove(items, doomed, account.id);
       targets[0].id = (result as { id: string }).id;
     } else if (revived) {

@@ -20,6 +20,8 @@ $:
           script: npm ci --ignore-scripts --no-audit --no-fund
         - name: typecheck
           script: npx tsc --noEmit -p apps/cli/tsconfig.json
+        - name: auth-tests
+          script: npm run test:akb:auth
         - name: unit-tests
           script: npm test --workspace @bitwarden/cli -- --runInBand src/agentkeybox
         - name: build
@@ -39,6 +41,8 @@ $:
           script: npm ci --ignore-scripts --no-audit --no-fund
         - name: typecheck
           script: npx tsc --noEmit -p apps/cli/tsconfig.json
+        - name: auth-tests
+          script: npm run test:akb:auth
         - name: unit-tests
           script: npm test --workspace @bitwarden/cli -- --runInBand src/agentkeybox
         - name: build
