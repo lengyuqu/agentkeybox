@@ -11,7 +11,7 @@
 | 方面       | 内容                                                                                                           |
 | ---------- | -------------------------------------------------------------------------------------------------------------- |
 | 发现       | `account list`（`--search`、`--url`、`--trashed`）、`account show`，只返回元数据                               |
-| 使用凭据   | `run` 把值注入命令环境并打码；`credential get`（给人手动用）；TOTP 验证码                                      |
+| 使用凭据   | `run` 把值注入命令环境并打码；`proxy` 由 AKB 把值加到发往已配置上游的请求头里，调用方进程不接触值；`credential get`（给人手动用）；TOTP 验证码 |
 | 修改       | `item create`、`item set`、`item delete`（进回收站）、`item restore`；值只走标准输入或由 AKB 生成              |
 | SSH 密钥   | `item create --type ssh`（生成 Ed25519 或导入私钥）、`item set --field private_key`（轮换）；读取与 `run` 注入 |
 | 通行密钥   | `passkey assert`（登录）、`passkey create`（为网站新建），私钥不离开保险库                                     |
@@ -38,6 +38,7 @@
 | Windows，普通权限下的目录检查                          | 默认 `~/.agentkeybox` 通过；共享 TEMP 因被其它工具加了组的 ACE 而按设计返回 `UNSAFE_DIRECTORY`（退出码 7），见“验证” |
 | Windows，代理路径（`http_proxy`/`https_proxy`）        | 通过。2026-11-24 用独立进程的记录代理实测 4 轮登录（源码构建与打包 exe），流量全部经代理隧道，未绕过，见“验证”                                |
 | Windows，SSH 密钥写入（生成、导入、轮换、注入）        | 通过。2026-11-24 源码构建与打包 exe 各 33 项端到端检查全过，退出码 0，见“验证”。Linux 与 macOS 的记录早于 SSH 检查，未含这 3 项               |
+| Windows，`akb proxy` 端到端（真实 Vaultwarden）        | 通过。2026-12-18 跑 51 项端到端检查（含无令牌 401、注入与打码、`proxy stop` 清理状态文件、审计不含值），退出码 0；同时 395 项单元测试通过，见“验证” |
 
 ### 没有验证过的
 
@@ -46,6 +47,7 @@
 - 二次验证账户、组织共享条目、只读集合、Argon2 账户：没有联调。
 - 通行密钥的创建仍是先存后注册，不是原子的；但 AKB 现在记录刚创建的凭据，注册失败后可以用 `passkey discard`（或 MCP 的 `akb_passkey_discard`）精确撤销它（见“通行密钥”）。
 - `run` 的打码是兜底，不是沙箱（见“用 `run` 注入凭据”）。
+- **代理只对回环 echo 服务器验证过**，没有对真实的第三方 API、需要客户端证书的服务或做 TLS pinning 的客户端试过；响应打码也只覆盖文本响应。
 - 签名和公证：Windows 和 macOS 的可执行文件都没有做发布级签名。
 
 ### 不属于这个项目的
@@ -115,6 +117,48 @@ node apps/cli/build-akb/akb.js --help
 - 命令行里只出现引用，不出现值；也不会写 `.env` 之类的文件。
 
 `credential get` 仍保留给人在终端里手动使用。需要禁止 agent 直接调用它时，可在 harness 的权限规则中拒绝 `akb credential get`。
+
+## 用本地代理注入凭据
+
+`run` 把值交给子进程；代理模式连子进程都不交。agent 只往 `http://127.0.0.1:<端口>/<路由>/...` 发 HTTP 请求，AKB 在自己的进程里解析凭据、把路由声明的请求头加上，再转发给上游。值只存在于 AKB 进程和那一次出站请求里：不进 agent 的环境变量，不进它的上下文，也不进日志。
+
+```bash
+# 一条路由：/github/... 转发到 api.github.com，并带上 Bearer <ref:github/ci 的 password>
+./akb --profile home proxy route add github \
+  --upstream https://api.github.com \
+  --ref ref:github/ci \
+  --header "Authorization: Bearer {value}" \
+  --header "Accept: application/vnd.github+json"
+
+./akb --profile home proxy start --port 8787   # 只监听 127.0.0.1
+./akb --profile home proxy token               # 本地令牌，调用时必须带在 X-AKB-Token 里
+
+curl -s -H "X-AKB-Token: <令牌>" http://127.0.0.1:8787/github/user
+
+# 想让它留在后台：--detach 打印地址后立即返回
+./akb --profile home proxy start --detach --port 8787
+./akb --profile home proxy status --json       # running、地址、PID、路由
+./akb --profile home proxy stop
+```
+
+- `--ref` 是要使用的凭据，`--field` 指定 `{value}` 读哪个字段（默认 `password`）。`--header` 可重复，模板里除了 `{value}` 还可以写 `{field:<字段名>}`，从同一条目读其它字段，例如 `{field:username}`、`{field:totp}`。至少要有一个头带占位符，否则这条路由不携带凭据；其余头可以是不含占位符的静态值。
+- `--upstream` 必须是 https，且不带查询串、片段或账号密码；本地测试用的 http 服务需要显式 `--allow-http`。上游可以带基路径，例如 `https://host/api`。
+- 路由只保存引用，不保存值：`~/.agentkeybox/profiles/<profile>/proxy-routes.json`（POSIX 上 0600）。`proxy route list` 只回显引用和头名。
+- `/<路由名>` 之后的部分原样拼到上游基地址后：查询串保留，路径不重新编码（`%2F` 不会被改写）。`proxy start --port 0` 用随机端口，启动时输出的 `url` 就是实际地址；端口被占用时自动尝试下一个。
+- `proxy token` 输出的令牌只授权本机代理，不授权保险库，可以给 agent 看；它挡的是本机其它进程和浏览器页面猜端口。`--rotate` 换新令牌，已在运行中的代理仍用旧令牌直到重启。
+- 前台启动会一直占着那个终端；`--detach` 启动子进程后立即返回。两种情况都会在 profile 目录写 `proxy-state.json`（只有端口、PID、路由名和时间，不含值），`proxy status` 和 `proxy stop` 靠它找到进程。进程被强杀后状态文件可能残留，但 `status` 会探测实际端口并报告 `running: false`，下次 `start` 也会覆盖它。
+- 同一 profile 同时只跑一个代理：已在运行时 `start` 返回 `ALREADY_RUNNING`。
+- `proxy route add` 不读保险库，所以不校验引用是否存在（配置时保险库可能正锁着）。写错引用会在第一次请求时以 `NOT_FOUND`（HTTP 404）暴露，`proxy route list` 只能看到存进去的引用。
+
+### 代理的边界
+
+- 调用者不能换上游：绝对形式请求行（`GET http://其它主机/... HTTP/1.1`）直接拒绝，`Host` 由 AKB 设置。路由声明的头覆盖调用者传的同名头，所以调用者自带的 `Authorization` 会被替换，而不是叠加。
+- 带 `Origin` 头的请求一律拒绝：网页即使能访问 `127.0.0.1`，也不能借用户的保险库发请求。没有 `X-AKB-Token` 的请求返回 401。
+- 不跟随重定向，`3xx` 和 `Location` 原样返回；客户端再请求时仍要经过代理和它的路由，不会把凭据带到别的主机。
+- 响应里出现被注入的值会被打码（文本响应；`octet-stream`、图片、压缩响应不扫描，避免破坏二进制，代理会在标准错误上说明）。打码是兜底，不是沙箱。
+- 每条请求都重新走一次会话、锁屏和策略检查，所以锁屏期间代理立即停止供值。`--cache <秒>` 只是省掉重复解析的开销，命中缓存前仍会再查一次锁屏状态；`totp` 字段永不缓存。注意缓存期内值留在进程内存里，即使会话因空闲上限到期也仍可能被复用，所以除非延迟真的碍事，否则保持默认的 0。
+- 代理自己终结到上游的 TLS，因此不能替代做 TLS pinning 的客户端；需要客户端证书的服务暂不支持。它也不是通用正向代理：只能访问已配置路由的上游。
+- 审计记录 `op: "proxy"`、路由名、方法、路径（不含查询串）、上游 origin 和耗时，不含值。
 
 ## 新增和修改条目
 
@@ -459,6 +503,12 @@ docker network rm akb-e2e-net
 - 目录检查：默认 `~/.agentkeybox` 通过（owner 是当前用户，ACE 只有当前用户、SYSTEM、Administrators）；把 `AKB_HOME` 指到本机 `%TEMP%` 时按设计返回 `UNSAFE_DIRECTORY`、退出码 7，因为该目录的 ACL 被其它沙箱工具加了额外的组。这也是端到端必须把 `TEMP` 指到当前用户私有目录的原因。
 - 环境差异（只影响测试夹具，不改变产品检查）：这台机器没有 Docker。端到端用的 Vaultwarden 直接取自脚本钉住的镜像 digest（`sha256:4fe17f41…`，Vaultwarden 1.37.5），解出镜像文件系统后在 WSL2 里 chroot 运行，借 mirrored networking 以 `127.0.0.1:<port>` 暴露给 Windows；启动和停止是本地脚本，临时用环境变量替换掉 `docker run` 那一段，39 项检查本身没有删改，验证后脚本已还原。
 - 本轮没有重跑：锁屏门控（要真的 Win+L，会锁住当前桌面）沿用 2026-11-22 的实测记录；代理路径、真实网站/浏览器/MCP 客户端同前。
+
+2026-12-18 代理模式（`akb proxy`）：新增本地凭据代理，agent 用 HTTP 调用本机路由，值由 AKB 加在出站请求头上。单元测试 395 项通过、8 项仅 POSIX 跳过（新增 `proxy-config.spec`、`proxy.spec`、`proxy-daemon.spec` 共 31 项），类型检查无错误，真实 Vaultwarden 端到端 51 项全部通过、退出码 0。三条新增端到端检查覆盖：无令牌请求 401、上游收到的确实是 `Bearer <ref:test/account>` 且回显被替换为 `[REDACTED:fixture]`、`proxy stop` 结束进程并清掉状态文件，外加审计日志含 `op: "proxy"`、路径不含查询串、整份审计不含值。
+
+- 环境：Windows，内置 Administrator 账户；源码构建（`node apps/cli/build-akb/akb.js`）+ 临时 Vaultwarden 容器；`TEMP` 指向用户私有目录，`OPENSSL_CONF` 绕开本机 OpenSSL 配置（见上）。
+- **本轮这个终端没有 MSVC**，`build-agentkeybox-native.mjs` 无法运行，所以 `build-akb` 里的原生助手沿用了已安装的 0.4.3 `akb-credentials.exe`。本轮没有改动助手代码（`windows-credentials.c`、`akb-native.ts` 未变），但严格的源码一致性需要在装了 Visual Studio 生成工具的终端里重新构建助手后重跑一次。
+- 代理走完整的一次性命令路径：每条请求都重新做会话、锁屏和策略检查，所以每条请求约 0.9 秒（含一次在线同步与解密）。`--cache` 能省掉这部分开销，代价是值在缓存期内留在进程内存里。
 
 具体复用模块与下一步见 [模块梳理](docs/agentkeybox/source-map.md)。
 

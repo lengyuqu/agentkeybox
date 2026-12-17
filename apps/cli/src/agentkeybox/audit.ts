@@ -27,6 +27,14 @@ export interface AuditRecord {
   /** For `run`: the program's file name only. Arguments can carry secrets. */
   command?: string;
   exit_code?: number;
+  /** For `proxy`: the route name, the method and the path only (never the query string). */
+  route?: string;
+  method?: string;
+  path?: string;
+  /** For `proxy`: the upstream origin the credential was attached to. */
+  upstream?: string;
+  /** For `proxy`: how long the request took, in milliseconds. */
+  duration_ms?: number;
 }
 
 export type AuditSink = (record: AuditRecord) => void;

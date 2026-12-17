@@ -24,6 +24,7 @@ The vault stays on your server. This machine keeps an encrypted cache, and the s
 - [Features](#features)
 - [Quick start](#quick-start)
 - [Credential injection with `akb run`](#credential-injection-with-akb-run)
+- [Credential proxy for HTTP clients](#credential-proxy-for-http-clients)
 - [MCP server for agent frameworks](#mcp-server-for-agent-frameworks)
 - [Security model & limitations](#security-model--limitations)
 - [How AgentKeybox compares](#how-agentkeybox-compares)
@@ -38,6 +39,7 @@ The vault stays on your server. This machine keeps an encrypted cache, and the s
 | Area                             | What you get                                                                                                                                                                                                                                                                                 |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Agent-safe secrets**           | `akb run` injects values into child-process env vars and redacts them from stdout/stderr; values never enter the agent's context, conversation, or logs                                                                                                                                      |
+| **Local credential proxy**       | `akb proxy` serves loopback routes that attach a vault credential to outbound HTTP requests. The agent's own process never receives the value — useful when a tool only speaks HTTP                                                                                                           |
 | **MCP server**                   | `akb mcp` for Claude Code, Cursor, and other MCP clients — find, create, rotate, and _use_ credentials, with no tool that returns a secret value                                                                                                                                             |
 | **Password manager core**        | Search logins by text or URL, read metadata, generate/rotate passwords, soft-delete with restore — all against your own Vaultwarden server                                                                                                                                                   |
 | **TOTP / 2FA**                   | Generate one-time codes from vault TOTP seeds; inject with `#totp`, including expiry-aware timing                                                                                                                                                                                            |
@@ -104,6 +106,32 @@ akb --profile home run \
 - Nothing is written to `.env`-style files; the command line only ever contains references.
 - Exit codes pass through unchanged; `--json` distinguishes AKB errors from child exit codes.
 
+## Credential proxy for HTTP clients
+
+Some tools cannot take a secret from an environment variable — they only speak HTTP, and the agent has to drive them. `akb proxy` moves the value from the agent's process to AKB's own:
+
+```bash
+akb --profile home proxy route add github \
+  --upstream https://api.github.com \
+  --ref ref:github/ci \
+  --header "Authorization: Bearer {value}"
+
+akb --profile home proxy start --port 8787         # loopback only
+curl -s -H "X-AKB-Token: $(akb --profile home proxy token --json | jq -r .data.token)" \
+  http://127.0.0.1:8787/github/user
+```
+
+- `proxy start --detach` keeps it running in the background; `proxy status` and `proxy stop` find it through a small per-profile state file (port, pid, route names only).
+- A route maps `/<name>/<path>` to one upstream origin. The path is forwarded as written; queries are kept.
+- `{value}` is the route's field (default `password`); `{field:<name>}` reads another field of the same item, so one route can carry an authorization header and a username header.
+- Headers the route declares replace the caller's, so a confused agent cannot swap in its own credentials. Absolute-form requests (`GET http://elsewhere/…`) are refused: the proxy is not an open relay.
+- Every request needs the local `X-AKB-Token`, and requests carrying an `Origin` header are rejected, so a web page cannot drive the proxy through the user's loopback.
+- Redirects are not followed. Values echoed back in textual responses are redacted; binary and compressed bodies are passed through unscanned.
+- Each request resolves the credential again, so screen-lock and session gating apply immediately. `--cache` only shortens the lookup and re-checks the lock first; `totp` is never cached.
+- The audit log records `op: "proxy"`, the route, method, path (no query) and upstream origin — never a value.
+
+Routes are stored per profile in `proxy-routes.json` (references only, no values). The proxy terminates TLS itself, so clients that pin certificates are out of scope, and it only reaches upstreams that have a route.
+
 ## MCP server for agent frameworks
 
 Register one MCP server and every agent framework can use your vault — with hard limits on what it can see:
@@ -143,6 +171,7 @@ What AgentKeybox is designed to do:
 What it is **not**:
 
 - The redaction in `run` is best-effort, **not a sandbox for an untrusted agent** — an agent that deliberately transforms a value before printing it can still leak it.
+- The proxy raises the bar rather than closing the gap: an agent that can reach a route can ask that upstream to do anything the credential allows, and only textual responses are scanned for leaks.
 - Not yet verified against real browsers, real MCP clients, SSO/2FA-enrolled accounts, or organization-shared items; passkey creation is store-then-register, not atomic.
 - No release-grade code signing/notarization yet. This is an **experimental development build**.
 
@@ -154,6 +183,7 @@ The full security boundary, platform notes (macOS/Windows/Linux), and the comple
 | --------------------------------- | ------------------------------------- | ------------------------------- | ---------------------------- | ---------------------------------- |
 | Designed for AI agents            | ✅ references, MCP, redaction         | ❌ prints values to stdout      | ❌ values visible everywhere | ⚠️ needs agent-side plumbing       |
 | Secret never enters agent context | ✅ env injection + no-value MCP tools | ❌                              | ❌                           | ⚠️ depends on client               |
+| Credential reaches the wire, not the tool | ✅ `akb proxy` loopback routes | ❌                     | ❌                           | ⚠️ differs per proxy               |
 | Self-hosted / open source         | ✅ Vaultwarden, GPL-3.0               | ✅                              | n/a                          | ⚠️ varies                          |
 | TOTP + SSH keys + passkeys        | ✅                                    | ⚠️ TOTP only (no SSH key items) | ❌                           | ❌                                 |
 | Value-free audit log              | ✅                                    | ❌                              | ❌                           | ⚠️ varies                          |
@@ -178,6 +208,9 @@ No tool returns field values by design. Credentials are only used via `akb_run`,
 
 **Where is my data stored?**
 Vault data stays with your Vaultwarden server; locally AKB keeps an encrypted vault cache under `~/.agentkeybox/profiles/`, with the session key in your OS keychain (or, on a headless Linux host without a Secret Service, a private `0600` file in that directory) and an audit log next to it. Details in [AGENTKEYBOX.md](AGENTKEYBOX.md).
+
+**What does the proxy protect against, and what does it not?**
+It keeps the value out of the calling process: an agent that can only reach `http://127.0.0.1:<port>/<route>/...` can use the credential against that one upstream, but never reads it. It does not stop the credential from being *used* — the agent can ask that upstream to do anything the credential allows — and only textual responses are scanned for leaks.
 
 **Is it production-ready?**
 Not yet — it's an experimental development build with a thorough testing record but real gaps (see [Security model & limitations](#security-model--limitations)).

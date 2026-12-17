@@ -64,6 +64,26 @@
 - 退出码透传；信号终止为 `128+信号号`；AKB 自身错误 2–10；`RUN_FAILED`=9。区分用 `--json`。
 - 不写 `.env` 文件，命令行只有引用。
 
+### `proxy` — 工具只支持 HTTP 时
+
+```bash
+akb proxy route add <name> --upstream <https 地址> --ref <引用> \
+  [--field password] --header "Name: 含 {value} 或 {field:<字段>} 的模板" [--header ...] \
+  [--method GET] [--allow-http]
+akb proxy route list | akb proxy route remove <name>
+akb proxy token [--rotate]
+akb proxy start [--port 8787] [--cache 0] [--timeout 60] [--no-redact] [--detach]
+akb proxy status | akb proxy stop
+```
+
+- 路由把 `/<name>/<path>` 转发到 `--upstream`，路径原样拼接、查询串保留、`%2F` 不重新编码；上游可带基路径。
+- `{value}` 读 `--field`（默认 `password`）；`{field:username}`、`{field:totp}` 读同一条目的其它字段。至少一个头要带占位符。
+- 调用方必须带 `X-AKB-Token`；带 `Origin` 的请求被拒；绝对形式请求行被拒；路由声明的头覆盖调用方同名头。
+- 不跟随重定向。文本响应里的值被打码；二进制和压缩响应不扫描（stderr 会提示）。
+- 每条请求重新解析并检查会话/锁屏；`--cache` 的秒数只省解析开销，`totp` 永不缓存。缓存期内值留在代理进程内存中，空闲上限到期也不会清掉，默认 0 最稳。
+- `--port 0` 用随机端口，输出里的 `url` 是实际地址；端口占用时自动顺延。`proxy token` 的令牌只授权代理，不授权保险库。
+- `--detach` 后台运行；`status`/`stop` 通过 profile 目录的 `proxy-state.json`（端口、PID、路由名，不含值）找到它。同一 profile 只允许一个代理，已在运行时 `start` 返回 `ALREADY_RUNNING`。
+
 ## 写入（不回显值）
 
 ### `item create`

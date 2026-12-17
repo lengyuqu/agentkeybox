@@ -47,6 +47,7 @@ $akbCommand.Source
 - **只是找账号、看有哪些字段** → `account list` / `account show`（只返回元数据，无值）
 - **查找子目录或整理导入条目** → 查阅 [文件夹命令](references/commands.md#文件夹)，用目录路径查询，用条目 ID 移动或设置用途
 - **用凭据执行命令（最常见）** → `run`，值注入环境变量，输出自动打码
+- **工具只支持 HTTP、拿不到环境变量** → `proxy`，值由 AKB 加在请求头上，agent 进程从不接触值
 - **人要手动复制一个值** → 让人在终端自己跑 `credential get`，agent 不代劳
 - **代码里要集成、不想拼命令行** → `akb mcp`，通过 MCP 工具调用（`akb_run` 是唯一使用值的工具）
 - **新建/修改/轮换凭据或 SSH 密钥** → `item create` / `item set`，值走 stdin 或自动生成
@@ -166,6 +167,36 @@ akb --profile home session unlock-hook clear
 ```
 
 工具及参数见 [MCP 命令参考](references/commands.md#mcp)。`--read-only` 提供发现、凭据注入和通行密钥签名。工具会拒绝未知参数。查找结果中的 `selector` 可直接传给下一步的 `ref`。
+
+### 8. 本地代理（工具只支持 HTTP 时）
+
+当某个工具不能用环境变量拿凭据、只能自己发 HTTP 请求时，不要让它拿值：让它请求 `http://127.0.0.1:<端口>/<路由>/...`，AKB 在转发时把凭据加到请求头上，工具的进程从不接触值。
+
+```bash
+# 由用户或一次性的准备步骤配置路由：/github/... → api.github.com，带 Bearer <ref:github/ci>
+akb --profile home proxy route add github --upstream https://api.github.com \
+  --ref ref:github/ci --header "Authorization: Bearer {value}"
+akb --profile home proxy route list --json
+
+# 启动后只监听 127.0.0.1；--port 0 用随机端口，输出里的 url 即实际地址
+akb --profile home proxy start --port 8787
+akb --profile home proxy token --json          # 调用时放进 X-AKB-Token
+
+# 后台运行与收尾
+akb --profile home proxy start --detach --port 8787
+akb --profile home proxy status --json          # running / url / pid / routes
+akb --profile home proxy stop
+
+# 用它发请求
+curl -s -H "X-AKB-Token: <令牌>" http://127.0.0.1:8787/github/user
+```
+
+- 路由只存引用，不存值；`{value}` 是 `--field` 指定的字段（默认 `password`），`{field:username}`、`{field:totp}` 读同一条目的其它字段。
+- 每条请求都重新做会话与锁屏检查，锁屏即停；`--cache` 只省解析开销，且不缓存 `totp`。
+- 调用方不能换上游，也不能用自己的 `Authorization` 覆盖路由声明的头；带 `Origin` 的请求会被拒（网页不能借回环调用代理）。
+- 不跟随重定向，所以 3xx 要自己按原路由再发一次，别把值拼进地址。
+- 响应里的值会被打码，但只对文本响应；不要把响应原文当作可信的"已脱敏"证据。
+- 配置路由会改用户 profile 里的文件，属于长期改动：用户没要求时不要擅自增删路由，只按现有路由调用。
 
 ## 审计
 

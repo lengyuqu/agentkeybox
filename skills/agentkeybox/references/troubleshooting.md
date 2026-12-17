@@ -61,6 +61,12 @@
 | `UNSAFE_DIRECTORY`                                          | profile / TEMP 目录不是当前用户私有；见下                                       |
 | `INTERNAL_ERROR` / `INVALID_OPERATION`                      | 内部错误；`INTERNAL_ERROR` 不会透传上游 payload                                 |
 | `INVALID_HOOK`                                              | `session unlock-hook` 的命令为空、引号未闭合，或配置文件损坏                    |
+| `INVALID_ROUTE` / `NO_ROUTE`                                | `proxy` 路由名、上游、引用或头模板不合法 / 没有这条路由                         |
+| `PORT_UNAVAILABLE`                                          | `proxy start` 连续 10 个端口都被占用                                            |
+| `ALREADY_RUNNING` / `NOT_RUNNING` / `STOP_REFUSED`          | 该 profile 已有代理在跑 / 没有可停的代理 / 停止请求被拒（令牌过期，重启代理）   |
+| `INVALID_CREDENTIAL`                                        | 凭据含换行或非 ASCII 字符，HTTP 头无法原样携带；改用 `run` 注入                  |
+| `UPSTREAM_UNREACHABLE` / `UPSTREAM_TIMEOUT`                 | 代理连不上上游 / 上游在 `--timeout` 内没有响应（HTTP 502 / 504）                |
+| `UNAUTHORIZED` / `FORBIDDEN`                                | 代理请求没带 `X-AKB-Token`，或带了 `Origin`（HTTP 401 / 403）                   |
 
 ## 平台差异
 

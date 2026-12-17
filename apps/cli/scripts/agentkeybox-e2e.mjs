@@ -27,6 +27,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import * as http from "node:http";
 import * as https from "node:https";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -616,6 +617,136 @@ try {
     "A command is never started when a reference fails",
   );
   pass("run injects exact values, redacts output, passes exit codes and fails closed");
+
+  // `akb proxy` keeps the value out of the agent's process entirely: the agent calls a local
+  // HTTP route, AKB attaches the credential on the way to the upstream. The upstream here is a
+  // plain-http echo server on loopback, which `--allow-http` exists for.
+  const upstreamSeen = [];
+  const upstreamServer = http.createServer((upstreamRequest, upstreamResponse) => {
+    let body = "";
+    upstreamRequest.setEncoding("utf8");
+    upstreamRequest.on("data", (chunk) => (body += chunk));
+    upstreamRequest.on("end", () => {
+      upstreamSeen.push({
+        url: upstreamRequest.url,
+        method: upstreamRequest.method,
+        headers: upstreamRequest.headers,
+        body,
+      });
+      upstreamResponse.writeHead(200, { "content-type": "application/json" });
+      // Echo the credential back: the proxy must redact it before the agent sees it.
+      upstreamResponse.end(JSON.stringify({ echo: upstreamRequest.headers.authorization ?? "" }));
+    });
+  });
+  await new Promise((resolve) => upstreamServer.listen(0, "127.0.0.1", resolve));
+  const upstreamPort = upstreamServer.address().port;
+  const addedRoute = await akb([
+    "proxy",
+    "route",
+    "add",
+    "fixture",
+    "--upstream",
+    `http://127.0.0.1:${upstreamPort}`,
+    "--ref",
+    "ref:test/account",
+    "--header",
+    "Authorization: Bearer {value}",
+    "--header",
+    "X-Static: akb",
+    "--allow-http",
+    "--json",
+  ]);
+  assert.equal(addedRoute.json.data.name, "fixture");
+  assert.ok(!addedRoute.stdout.includes(secret), "A route stores a reference, never a value");
+  const listedRoutes = await akb(["proxy", "route", "list", "--json"]);
+  assert.equal(listedRoutes.json.data.routes[0].ref, "ref:test/account");
+  assert.ok(!listedRoutes.stdout.includes(secret), "Listing routes shows no credential value");
+  const proxyToken = (await akb(["proxy", "token", "--json"])).json.data.token;
+  assert.ok(proxyToken.length >= 32);
+
+  const proxyChild = spawn(
+    binary || process.execPath,
+    [...(binary ? [] : [cli]), "proxy", "start", "--port", "0", "--json"],
+    { env, cwd: binary ? home : undefined, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  let proxyOut = "";
+  let proxyErr = "";
+  proxyChild.stderr.on("data", (chunk) => (proxyErr += chunk));
+  const proxyReady = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`proxy did not start: ${proxyErr}`)), 30_000);
+    proxyChild.stdout.on("data", (chunk) => {
+      proxyOut += chunk;
+      const line = proxyOut.split("\n").find(Boolean);
+      if (line) {
+        clearTimeout(timer);
+        resolve(JSON.parse(line).data.url);
+      }
+    });
+    proxyChild.once("exit", (code) => reject(new Error(`proxy exited ${code}: ${proxyErr}`)));
+  });
+  const proxyRequest = (path, headers = {}) =>
+    new Promise((resolve, reject) => {
+      const local = new URL(path, proxyReady);
+      const request = http.request(
+        {
+          hostname: local.hostname,
+          port: local.port,
+          path: local.pathname + local.search,
+          headers,
+        },
+        (response) => {
+          let text = "";
+          response.setEncoding("utf8");
+          response.on("data", (chunk) => (text += chunk));
+          response.on("end", () => resolve({ status: response.statusCode, text }));
+        },
+      );
+      request.on("error", reject);
+      request.end();
+    });
+  try {
+    assert.equal((await proxyRequest("/fixture/echo")).status, 401, "The proxy requires its token");
+    const proxied = await proxyRequest("/fixture/echo?page=2", { "X-AKB-Token": proxyToken });
+    assert.equal(proxied.status, 200);
+    assert.equal(upstreamSeen.at(-1).url, "/echo?page=2");
+    assert.equal(upstreamSeen.at(-1).headers.authorization, `Bearer ${secret}`);
+    assert.equal(upstreamSeen.at(-1).headers["x-static"], "akb");
+    assert.ok(!proxied.text.includes(secret), "The agent never receives the value");
+    assert.ok(proxied.text.includes("[REDACTED:fixture]"), "A leaked echo is redacted");
+    assert.ok(!proxyOut.includes(secret) && !proxyErr.includes(secret));
+    assert.equal((await akb(["status", "--json"])).json.data.status, "unlocked");
+    pass("proxy attaches the credential on the wire, redacts echoes and stays unlocked");
+    const stateFile = path.join(home, "profiles", "default", "proxy-state.json");
+    assert.ok(existsSync(stateFile), "A running proxy leaves a state file for stop/status");
+    assert.equal((await akb(["proxy", "status", "--json"])).json.data.running, true);
+    // Stopping through the CLI must end the process and remove the state file.
+    await akb(["proxy", "stop", "--json"]);
+    const exited = new Promise((resolve) => proxyChild.once("exit", resolve));
+    if (proxyChild.exitCode === null) {
+      await exited;
+    }
+    assert.ok(!existsSync(stateFile), "Stopping the proxy removes its state file");
+    assert.equal((await akb(["proxy", "status", "--json"])).json.data.running, false);
+    pass("proxy stop ends the process and clears the state file");
+  } finally {
+    if (proxyChild.exitCode === null) {
+      proxyChild.kill();
+      await new Promise((resolve) => proxyChild.once("exit", resolve));
+    }
+    await new Promise((resolve) => upstreamServer.close(resolve));
+  }
+  const proxyAudit = readFileSync(path.join(home, "profiles", "default", "audit.log"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.op === "proxy");
+  assert.equal(proxyAudit.at(-1).path, "/echo", "The audit records the path, not the query");
+  assert.equal(proxyAudit.at(-1).route, "fixture");
+  assert.ok(
+    !proxyAudit.some((entry) => JSON.stringify(entry).includes(secret)),
+    "The audit log never holds a value",
+  );
+  pass("proxy audit records route, method and path without the query or the value");
 
   const matched = await akb([
     "account",
@@ -2118,11 +2249,14 @@ try {
     assert.ok(!snapshot.includes(value));
   }
   // Session files contain timing, policy and store metadata. The pending passkey file
-  // holds identifiers for registrations that can still be discarded.
+  // holds identifiers for registrations that can still be discarded. The proxy files hold
+  // the route table (references only) and the local token, never a credential value.
   const expected = [
     "audit.log",
     "bw",
     "pending-passkey.json",
+    "proxy-routes.json",
+    "proxy-token",
     "rotation-requests",
     "session-policy.json",
     "session-state.json",

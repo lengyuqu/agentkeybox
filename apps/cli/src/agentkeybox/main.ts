@@ -11,6 +11,16 @@ import { performer, runCommand, serialized } from "./operations";
 import { loadPolicy, noSessionLimits, parseDuration, savePolicy } from "./policy";
 import { profileDirectory, validateProfile } from "./profile";
 import { AkbError, failure, parseSecretSpecs, Reply } from "./protocol";
+import { serveProxy } from "./proxy";
+import { buildRoute, ensureToken, loadRoutes, parseRouteName, saveRoutes } from "./proxy-config";
+import {
+  clearProxyState,
+  loadProxyState,
+  probeProxy,
+  saveProxyState,
+  startDetached,
+  stopProxy,
+} from "./proxy-daemon";
 import { requireActiveScreen, screenState } from "./screen";
 import { clearUnlockHook, loadUnlockHook, parseHookCommand, saveUnlockHook } from "./unlock-hook";
 
@@ -509,6 +519,276 @@ unlockHook
     clearUnlockHook(hookDirectory());
     print({ schema_version: 1, ok: true, data: { removed: true } });
   });
+
+const proxyDirectory = () => profileDirectory(program.opts().profile);
+const collect = (value: string, previous: string[]) => [...previous, value];
+const proxy = program
+  .command("proxy")
+  .description(
+    "Local HTTP proxy that attaches a vault credential to requests, so the agent never holds the value",
+  );
+const proxyRoute = proxy
+  .command("route")
+  .description("A route maps a local path prefix to one upstream and one reference");
+proxyRoute
+  .command("add <name>")
+  .description("Add a route: requests to /<name>/... get the credential in the declared headers")
+  .requiredOption("--upstream <url>", "Upstream origin, for example https://api.github.com")
+  .requiredOption("--ref <ref>", "Vault reference the route reads: ref:<name> or id:<uuid>")
+  .option("--field <field>", "Field {value} expands to (default password)", "password")
+  .requiredOption(
+    "--header <name:template>",
+    "Header the route sets, containing {value} or {field:<name>}; repeatable",
+    collect,
+    [],
+  )
+  .option(
+    "--method <method>",
+    "Allowed HTTP method; repeatable, defaults to the usual set",
+    collect,
+    [],
+  )
+  .option("--allow-http", "Permit a plain-http upstream, for a local test server only")
+  .action(
+    (
+      name: string,
+      options: {
+        upstream: string;
+        ref: string;
+        field: string;
+        header: string[];
+        method: string[];
+        allowHttp?: boolean;
+      },
+    ) => {
+      const dir = proxyDirectory();
+      const config = loadRoutes(dir);
+      const route = buildRoute({
+        name,
+        upstream: options.upstream,
+        ref: options.ref,
+        field: options.field,
+        headers: options.header,
+        methods: options.method,
+        allowHttp: options.allowHttp === true,
+      });
+      if (config.routes.some((existing) => existing.name === route.name)) {
+        throw new AkbError(
+          "INVALID_ROUTE",
+          "A route with this name exists; remove it before adding it again.",
+          2,
+        );
+      }
+      config.routes.push(route);
+      saveRoutes(dir, config);
+      print({
+        schema_version: 1,
+        ok: true,
+        data: {
+          name: route.name,
+          upstream: route.upstream,
+          ref: route.ref,
+          field: route.field,
+          headers: route.headers.map((header) => header.name),
+          methods: route.methods,
+        },
+      });
+    },
+  );
+proxyRoute
+  .command("list")
+  .description("List routes. Only references are stored; no value is ever written to disk.")
+  .action(() => {
+    print({
+      schema_version: 1,
+      ok: true,
+      data: { routes: loadRoutes(proxyDirectory()).routes },
+    });
+  });
+proxyRoute
+  .command("remove <name>")
+  .description("Remove a route")
+  .action((name: string) => {
+    const dir = proxyDirectory();
+    const config = loadRoutes(dir);
+    const routeName = parseRouteName(name);
+    const remaining = config.routes.filter((route) => route.name !== routeName);
+    if (remaining.length === config.routes.length) {
+      throw new AkbError("NO_ROUTE", "No route has this name.", 3);
+    }
+    saveRoutes(dir, { version: 1, routes: remaining });
+    print({ schema_version: 1, ok: true, data: { removed: routeName } });
+  });
+proxy
+  .command("token")
+  .description(
+    "Print the local proxy token. It authorises the proxy only, never the vault; rotate it if leaked.",
+  )
+  .option("--rotate", "Replace the current token; running proxies keep the old one")
+  .action((options: { rotate?: boolean }) => {
+    const token = ensureToken(proxyDirectory(), options.rotate === true);
+    print({ schema_version: 1, ok: true, data: { token } });
+  });
+proxy
+  .command("start")
+  .description("Serve the proxy on loopback. The agent calls /<route>/<path> with X-AKB-Token.")
+  .option("--port <number>", "Loopback port; the next free one is used when busy")
+  .option("--cache <seconds>", "Reuse a resolved value for this many seconds (0 = never)", "0")
+  .option("--timeout <seconds>", "Upstream deadline for one request", "60")
+  .option("--no-redact", "Do not scan textual responses for injected values")
+  .option("--detach", "Keep the proxy running after this command returns")
+  .action(
+    async (options: {
+      port?: string;
+      cache: string;
+      timeout: string;
+      redact?: boolean;
+      detach?: boolean;
+    }) => {
+      const profile: string = program.opts().profile;
+      const dir = proxyDirectory();
+      const config = loadRoutes(dir);
+      if (config.routes.length === 0) {
+        throw new AkbError("NO_ROUTE", "Add a route first: akb proxy route add <name> ...", 2);
+      }
+      const existing = loadProxyState(dir);
+      if (existing && (await probeProxy(existing, ensureToken(dir))).running) {
+        throw new AkbError(
+          "ALREADY_RUNNING",
+          `A proxy is already running on 127.0.0.1:${existing.port}; stop it first.`,
+          8,
+        );
+      }
+      const cacheSeconds = Number(options.cache);
+      const timeoutSeconds = Number(options.timeout);
+      if (!Number.isSafeInteger(cacheSeconds) || cacheSeconds < 0) {
+        throw new AkbError("INVALID_OPTIONS", "--cache must be a number of seconds.", 2);
+      }
+      if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
+        throw new AkbError("INVALID_OPTIONS", "--timeout must be a positive number of seconds.", 2);
+      }
+      let port: number | undefined;
+      if (options.port !== undefined) {
+        port = Number(options.port);
+        if (!Number.isSafeInteger(port) || port < 0 || port > 65535) {
+          throw new AkbError("INVALID_OPTIONS", "--port must be 0 to 65535.", 2);
+        }
+      }
+      const token = ensureToken(dir);
+      if (options.detach === true) {
+        const args = [
+          "--profile",
+          profile,
+          "proxy",
+          "start",
+          "--cache",
+          options.cache,
+          "--timeout",
+          options.timeout,
+          ...(port === undefined ? [] : ["--port", String(port)]),
+          ...(options.redact === false ? ["--no-redact"] : []),
+          "--json",
+        ];
+        const state = await startDetached(args, dir);
+        print({
+          schema_version: 1,
+          ok: true,
+          data: {
+            url: `http://127.0.0.1:${state.port}`,
+            port: state.port,
+            pid: state.pid,
+            routes: state.routes,
+            detached: true,
+          },
+        });
+        return;
+      }
+      // Both a control request and a signal end the same way: close, then remove the state.
+      let requestedStop: () => void = () => {};
+      const stopRequested = new Promise<void>((resolve) => {
+        requestedStop = resolve;
+      });
+      const server = await serveProxy({
+        config,
+        token,
+        perform: serialized(performer(profile)),
+        audit: fileAudit(dir),
+        cacheSeconds,
+        timeoutMs: Math.ceil(timeoutSeconds * 1000),
+        redact: options.redact !== false,
+        readScreen: screenState,
+        port,
+        log: (message) => process.stderr.write(`${message}\n`),
+        onStop: () => requestedStop(),
+      });
+      saveProxyState(dir, {
+        version: 1,
+        port: server.port,
+        pid: process.pid,
+        routes: config.routes.map((route) => route.name),
+        started_at: new Date().toISOString(),
+      });
+      const url = `http://127.0.0.1:${server.port}`;
+      process.stderr.write(
+        `AKB proxy on ${url} (${config.routes.length} route${config.routes.length === 1 ? "" : "s"}); token: akb proxy token\n`,
+      );
+      print({
+        schema_version: 1,
+        ok: true,
+        data: { url, port: server.port, routes: config.routes.map((route) => route.name) },
+      });
+      const signalled = new Promise<void>((resolve) => {
+        process.once("SIGINT", resolve);
+        process.once("SIGTERM", resolve);
+      });
+      await Promise.race([stopRequested, signalled]);
+      clearProxyState(dir);
+      await server.close();
+    },
+  );
+
+proxy
+  .command("status")
+  .description("Report whether a proxy is running for this profile")
+  .action(async () => {
+    const dir = proxyDirectory();
+    const state = loadProxyState(dir);
+    if (!state) {
+      print({ schema_version: 1, ok: true, data: { running: false } });
+      return;
+    }
+    const probe = await probeProxy(state, ensureToken(dir));
+    print({
+      schema_version: 1,
+      ok: true,
+      data: {
+        running: probe.running,
+        url: `http://127.0.0.1:${state.port}`,
+        port: state.port,
+        pid: state.pid,
+        routes: probe.routes ?? state.routes,
+        ...(probe.status === 401 ? { token_stale: true } : {}),
+      },
+    });
+  });
+
+proxy
+  .command("stop")
+  .description("Stop the proxy that is running for this profile")
+  .action(async () => {
+    const dir = proxyDirectory();
+    const state = loadProxyState(dir);
+    if (!state) {
+      throw new AkbError("NOT_RUNNING", "No proxy is running for this profile.", 5);
+    }
+    try {
+      await stopProxy(state, ensureToken(dir));
+    } finally {
+      clearProxyState(dir);
+    }
+    print({ schema_version: 1, ok: true, data: { stopped: true, port: state.port } });
+  });
+
 void program.parseAsync().catch((error: unknown) => {
   if (error instanceof CommanderError) {
     process.exitCode = process.env.BW_CLEANEXIT ? 0 : error.exitCode;
